@@ -109,12 +109,36 @@ async function htmlPagesToPdf(htmlPages) {
       await fitContentToPage(page, heightPx);
 
       // Puppeteer v21 supports px/in/cm/mm but NOT pt — convert points to inches (1pt = 1/72in)
-      const pdfBuffer = await page.pdf({
+      const pdfOptions = {
         width: `${(widthPt / 72).toFixed(6)}in`,
         height: `${(heightPt / 72).toFixed(6)}in`,
         printBackground: true,
         margin: { top: '0', right: '0', bottom: '0', left: '0' },
-      });
+      };
+
+      let pdfBuffer = await page.pdf(pdfOptions);
+
+      // Guard: DOM overflow check and Puppeteer's PDF layout can diverge by 1-2px.
+      // If Puppeteer produced extra pages, clip content to bounds and regenerate.
+      const tempDoc = await PDFDocument.load(pdfBuffer);
+      if (tempDoc.getPageCount() > 1) {
+        console.warn(`[htmlToPdf] Overflow — ${tempDoc.getPageCount()} pages generated, expected 1. Clipping and retrying…`);
+        await page.evaluate(() => {
+          document.documentElement.style.overflow = 'hidden';
+          document.body.style.overflow = 'hidden';
+        });
+        pdfBuffer = await page.pdf(pdfOptions);
+
+        // Safety net: if still > 1 page after clip, keep only the first
+        const clippedDoc = await PDFDocument.load(pdfBuffer);
+        if (clippedDoc.getPageCount() > 1) {
+          const single = await PDFDocument.create();
+          const [p] = await single.copyPages(clippedDoc, [0]);
+          single.addPage(p);
+          pdfBuffer = Buffer.from(await single.save());
+          console.warn('[htmlToPdf] Still overflowing after clip — kept first page only.');
+        }
+      }
 
       pagePdfs.push(pdfBuffer);
     } finally {

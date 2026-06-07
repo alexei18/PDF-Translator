@@ -1,27 +1,23 @@
-const { GoogleGenerativeAI } = require('@google/generative-ai');
+const { GoogleGenAI } = require('@google/genai');
 
-// Model priority list — first available wins.
-const MODEL_FALLBACK_CHAIN = [
-  process.env.GEMINI_MODEL || 'gemini-3-flash-preview',
-  'gemini-3-flash-preview',
-  'gemini-3-flash-preview',
-];
+let _client = null;
 
-let genAI = null;
-
-function getGenAI() {
-  if (!genAI) {
-    if (!process.env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY is not set in .env');
-    genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+function getClient() {
+  if (!_client) {
+    const project = process.env.GOOGLE_CLOUD_PROJECT;
+    const location = process.env.GOOGLE_CLOUD_LOCATION || 'global';
+    if (!project) throw new Error('GOOGLE_CLOUD_PROJECT is not set in .env');
+    _client = new GoogleGenAI({
+      vertexai: true,
+      project,
+      location,
+    });
   }
-  return genAI;
+  return _client;
 }
 
-function getModel(modelName) {
-  return getGenAI().getGenerativeModel({
-    model: modelName,
-    generationConfig: { temperature: 0.1, maxOutputTokens: 65536 },
-  });
+function getModelName() {
+  return process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite';
 }
 
 function extractHtml(text) {
@@ -106,23 +102,18 @@ ${rawText}`;
   parts.push({ inlineData: { mimeType: 'image/png', data: pageImage } });
   parts.push({ text: prompt });
 
-  const contents = [{ role: 'user', parts }];
+  const modelName = getModelName();
+  console.log(`[Gemini] Requesting translation with ${modelName}...`);
 
-  let lastError;
-  for (const modelName of MODEL_FALLBACK_CHAIN) {
-    try {
-      console.log(`[Gemini] Requesting translation with ${modelName}...`);
-      const result = await withRetry(() =>
-        getModel(modelName).generateContent({ contents })
-      );
-      const translated = extractHtml(result.response.text());
-      return rehydrateImages(translated, images);
-    } catch (err) {
-      console.warn(`[Gemini] Model "${modelName}" failed: ${err.message}`);
-      lastError = err;
-    }
-  }
-  throw lastError;
+  const result = await withRetry(() =>
+    getClient().models.generateContent({
+      model: modelName,
+      contents: [{ role: 'user', parts }],
+    })
+  );
+
+  const translated = extractHtml(result.text);
+  return rehydrateImages(translated, images);
 }
 
 module.exports = { generateTranslatedHtml };
