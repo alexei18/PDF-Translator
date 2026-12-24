@@ -642,7 +642,11 @@ class PageLayout:
         edge = max(cands)
         if a.box:
             edge = min(edge, a.box[2])
-        return a.x1 + 0.2 * fs + self._first_word(s) > edge - 0.35 * fs
+        if a.x1 + 0.2 * fs + self._first_word(s) > edge - 0.35 * fs:
+            return True
+        # ragged text: an unfinished sentence on an evenly spaced, nearly full line goes on
+        return len(b.lines) > 1 and a.x1 > edge - 5 * fs and abs(a.y - s.y - b.lead) < 0.04 * b.lead and \
+            not a.text.rstrip().endswith(TERMINAL) and len(a.words()) > 4
 
     @staticmethod
     def _absorb(blocks: list[Block], segs: list[Seg]) -> list[Block]:
@@ -662,12 +666,14 @@ class PageLayout:
                 s = o.lines[0]
                 if not (lo - 0.6 * fs <= s.y <= hi + 0.9 * fs and x0 - 0.2 * fs <= s.x0 and s.x1 <= x1 + 0.3 * fs):
                     continue
-                if s.fs > 1.25 * fs or (s.siblings == 0 and s.fs > 0.95 * fs):
+                if s.fs > 1.25 * fs or (s.siblings == 0 and s.fs > 0.95 * fs and not any(g.atom for g in s.gs)):
                     continue
                 def dist(l):
                     if abs(l.y - s.y) > 1.1 * fs:
                         return 99.0
-                    return max(0.0, min(max(s.x0 - g.x1, g.x - s.x1) for g in l.gs) / fs) + 0.3 * abs(l.y - s.y) / fs
+                    clash = any(not g.atom and s.x0 + 0.1 * fs < g.x + g.adv / 2 < s.x1 - 0.1 * fs for g in l.gs)
+                    return max(0.0, min(max(s.x0 - g.x1, g.x - s.x1) for g in l.gs) / fs) + \
+                        0.3 * abs(l.y - s.y) / fs + (3 if clash else 0)
                 ln = min(b.lines, key=dist)
                 near = min((max(s.x0 - g.x1, g.x - s.x1) for g in ln.gs), default=99)
                 if abs(ln.y - s.y) > 1.1 * fs or near > 1.6 * fs:
@@ -1020,7 +1026,9 @@ class PageLayout:
         text_len = sum(len(it[0].strip()) for it in out if isinstance(it, tuple))
         atom_len = sum(len(it.glyphs) for it in out if isinstance(it, Atom))
         words = re.findall(r"[^\W\d_]{2,}", "".join(it[0] for it in out if isinstance(it, tuple)))
-        if atom_len > 1.5 * text_len and len(words) < 4:
+        plain = "".join(it[0] for it in out if isinstance(it, tuple))
+        if (atom_len > 1.5 * text_len and len(words) < 4) or \
+                (atom_len and "=" in plain and len(words) < 4 and len(b.lines) == 1):
             b.kind = "formula"
 
 

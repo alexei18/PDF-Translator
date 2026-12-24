@@ -153,26 +153,23 @@ class Document:
             n += 1
 
     # -- phase 2 -------------------------------------------------------
-    def build(self, out_path, progress: Callable[[int, int], None] | None = None) -> Stats:
-        tr = {s.id: s.out for s in self.segments if s.out}
-        src = {s.id: s.text for s in self.segments}
-        ts = self.ts = Typesetter(self.pdf, self.matcher, self.lang)
-        layouts = {}
+    def prepare(self) -> None:
+        """Decide fonts once every translation is known."""
+        self.tr = {s.id: s.out for s in self.segments if s.out}
+        self.src = {s.id: s.text for s in self.segments}
+        self.ts = Typesetter(self.pdf, self.matcher, self.lang)
+        self.layouts = getattr(self, "layouts", {})
         small = len(self.pages) <= 40
         need: dict = defaultdict(set)
         fobj: dict = {}
         for i in self.pages:
-            if i in self.scans:
+            if i in self.scans or not any(k[0] == i for k in self.by_block):
                 continue
-            ids = [k for k in self.by_block if k[0] == i]
-            if not ids:
-                continue
-            a = self.analyse(i)
+            a = self.layouts.get(i) or self.analyse(i)
             if small:
-                layouts[i] = a
-            for (_, j) in ids:
-                b = a[2].blocks[j]
-                t = tr.get(self.by_block[(i, j)])
+                self.layouts[i] = a
+            for j, b in enumerate(a[2].blocks):
+                t = self.tr.get(self.by_block.get((i, j), -1))
                 if not t:
                     continue
                 for chunk, tag in parse_tags(t, b.tags):
@@ -181,14 +178,40 @@ class Document:
                     f = (b.tags[tag] if tag else b.base).font
                     fobj[id(f)] = f
                     need[id(f)].update(chunk)
-        ts.decide_fonts({fobj[k]: v for k, v in need.items()})
+        self.ts.decide_fonts({fobj[k]: v for k, v in need.items()})
 
+    def tight(self, below: float = 0.8, limit: int = 60) -> list[tuple[int, str, str, int]]:
+        """Segments that would need visible shrinking: (id, source, translation, characters that fit)."""
+        out = []
+        for i in self.pages:
+            a = self.layouts.get(i)
+            if a is None or i in self.scans:
+                continue
+            for j, b in enumerate(a[2].blocks):
+                sid = self.by_block.get((i, j))
+                t = self.tr.get(sid)
+                if not t or _same(t, self.src[sid]):
+                    continue
+                w = self.ts.words(b, t)
+                f = self.ts.fit(b, w) if w else None
+                if f and f.scale < below:
+                    n = len(re.sub(r"</?[sm]\d+>", "", t))
+                    room = f.scale * f.squeeze / 0.9
+                    fit = int(n * min(0.95, room if len(f.lines) == 1 else room ** 1.6))
+                    if fit >= 3:
+                        out.append((sid, self.src[sid], t, fit))
+        out.sort(key=lambda x: x[3] / max(1, len(x[2])))
+        return out[:limit]
+
+    def build(self, out_path, progress: Callable[[int, int], None] | None = None) -> Stats:
+        self.prepare()
+        ts, tr, src = self.ts, self.tr, self.src
         for k, i in enumerate(self.pages):
             try:
                 if i in self.scans:
                     self.scans[i].build(self, ts, i, tr)
                 else:
-                    a = layouts.pop(i, None) or self.analyse(i)
+                    a = self.layouts.pop(i, None) or self.analyse(i)
                     self._page(i, *a, tr, src, ts)
             except Exception:
                 log.exception("page %d could not be rebuilt; the original is kept", i + 1)
@@ -370,7 +393,7 @@ def harmonise(ts: Typesetter, todo):
             continue
         sc = sorted(todo[k][2].scale for k in ks)
         multi = key[-1]
-        target = sc[len(sc) // 6] if multi else sc[len(sc) // 8]
+        target = sc[len(sc) // 6] if multi else sc[len(sc) // 2]
         target = max(target, 0.88)
         if target >= 0.999:
             continue
@@ -379,6 +402,23 @@ def harmonise(ts: Typesetter, todo):
             if f.scale > target + 0.001:
                 out[k] = (b, w, ts.fit(b, w, cap=target))
     return out
+
+
+async def tighten(doc: Document, tr) -> int:
+    """Ask for shorter wording where the page would otherwise need small print."""
+    doc.prepare()
+    todo = doc.tight()
+    if not todo:
+        return 0
+    got = await tr.shorten([(s, o, m) for _, s, o, m in todo])
+    n = 0
+    for sid, s, o, m in todo:
+        if s in got:
+            for seg in doc.segments:
+                if seg.id == sid:
+                    seg.out = got[s]
+                    n += 1
+    return n
 
 
 # ----------------------------------------------------------------------
