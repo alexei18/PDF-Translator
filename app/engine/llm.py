@@ -77,7 +77,7 @@ class Client:
             self.vertex = True
         else:
             raise LLMError("No translation provider configured: set GEMINI_API_KEY or GOOGLE_CLOUD_PROJECT")
-        self.http = httpx.AsyncClient(timeout=httpx.Timeout(180, connect=15))
+        self.http = httpx.AsyncClient(timeout=httpx.Timeout(60, connect=15))
 
     async def close(self):
         await self.http.aclose()
@@ -101,9 +101,9 @@ class Client:
                    max_tokens: int = 32000, attempts: int = 5):
         """Structured completion; walks down `models` when one is overloaded."""
         last: Exception | None = None
-        quota = 0
+        quota = slow = 0
         for n in range(attempts):
-            model = models[min(n // 2 if len(models) > 1 else 0, len(models) - 1)] if quota == 0 else \
+            model = models[min(max(n // 2, slow) if len(models) > 1 else 0, len(models) - 1)] if quota == 0 else \
                 models[(n + 1) % len(models)]
             body = {
                 "model": ("google/" + model) if self.vertex and "/" not in model else model,
@@ -144,6 +144,7 @@ class Client:
                 log.warning("%s -> %s, retry in %.1fs", model, r.status_code, wait)
             except (httpx.HTTPError, json.JSONDecodeError, KeyError, IndexError) as e:
                 last = LLMError(f"{type(e).__name__}: {e}")
+                slow += isinstance(e, httpx.TimeoutException)
                 wait = 1.5 * 2 ** n
                 log.warning("%s -> %s", model, last)
             except PermissionError as e:

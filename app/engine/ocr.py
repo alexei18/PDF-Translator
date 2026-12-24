@@ -277,22 +277,18 @@ class ScanPage:
             base = sorted(w["y"] + w["h"] - (0.22 * fs if re.search(r"[gjpqyșțруф,;()]", w["t"]) else 0) for w in ws)
             # a straight baseline fitted to the words
             rows.append({"ws": ws, "fs": fs, "y": base[len(base) // 2]})
-        # snap similar sizes together
-        rows.sort(key=lambda r: r["fs"])
-        i = 0
-        while i < len(rows):
-            j = i
-            while j + 1 < len(rows) and rows[j + 1]["fs"] < rows[i]["fs"] * 1.13:
-                j += 1
-            wt = sorted((r["fs"], sum(len(w["t"]) for w in r["ws"])) for r in rows[i:j + 1])
-            half, acc = sum(n for _, n in wt) / 2, 0
-            for f, n in wt:
-                acc += n
-                if acc >= half:
-                    break
-            for r in rows[i:j + 1]:
-                r["fs"] = f
-            i = j + 1
+        # snap sizes to the most common ones
+        left = list(rows)
+        while left:
+            def near(r):
+                return [q for q in left if abs(q["fs"] / r["fs"] - 1) < 0.075]
+            top = max(left, key=lambda r: sum(len(w["t"]) for q in near(r) for w in q["ws"]))
+            grp = near(top)
+            v = sorted(q["fs"] for q in grp for w in q["ws"] for _ in w["t"])
+            f = v[len(v) // 2]
+            left = [q for q in left if not any(q is g for g in grp)]
+            for q in grp:
+                q["fs"] = f
 
         fam, serif, mono, hz = self._family(rows)
         # stroke weight relative to size
@@ -434,7 +430,7 @@ class ScanPage:
         return base64.b64encode(cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 72])[1].tobytes()).decode()
 
     def build(self, doc, i, tr, src, ts):
-        from .pipeline import _same, harmonise
+        from .pipeline import _display_box, _same, harmonise
         page = doc.pdf.pages[i]
         todo = []
         for j, b in enumerate(self.blocks):
@@ -452,8 +448,11 @@ class ScanPage:
         self.content.root = self.old.root
         wr = PageWriter(ts, page, self.content)
         self._erase(doc.pdf, wr, [b for b, _, _ in todo])
+        index = {id(b): j for j, b in enumerate(self.blocks)}
         for b, w, f in todo:
-            wr.draw(b, f)
+            placed = wr.draw(b, f)
+            if placed:
+                doc.placed[doc.by_block[(i, index[id(b)])]] = _display_box(b, self.old.mediabox, self.old.rotate, placed)
             doc.stats.translated += 1
             doc.stats.scales.append(round(f.scale, 3))
             doc.stats.min_scale = min(doc.stats.min_scale, f.scale)

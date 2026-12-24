@@ -365,7 +365,11 @@ class PageLayout:
                             continue
                         lim = (1.3 if sp else 0.9) * small if big < 1.25 * small else 0.3 * small
                     elif small <= 0.82 * big and solid[i if fs >= F else j] and -0.38 * big < dy < 0.62 * big:
-                        lim = 0.22 * big
+                        # after an index the main line goes on with a normal word space
+                        lim = 0.45 * big if F > fs and _tied(info, buckets, i, step) else 0.22 * big
+                    elif big < 1.08 * small and abs(Y - y) < 0.3 * big and gap < 0.05 * big and \
+                            min(len(runs[i]), len(runs[j])) <= 2 and X1 > x1:
+                        lim = 0.05 * big        # shifted letters, as in the TeX logo
                     else:
                         continue
                     if -0.45 * big < gap < lim or (gap <= 0 and X1 <= x1 + 0.2 * big and small < 0.82 * big):
@@ -400,6 +404,9 @@ class PageLayout:
                     below.append(i)
             if not (above and below) and not (roots and below):
                 continue
+            inner = [ext[i] for i in root if ext[i][0] > bx0 - 0.35 * ext[i][3] and ext[i][1] < bx1 and abs(ext[i][2] - by) < 1.6 * ext[i][3]]
+            if not roots and not self._is_fraction([ext[i] for i in above], [ext[i] for i in below] + inner, bx0, bx1):
+                continue
             mem = roots + below + (above if not roots or above and any(ext[i][2] - by < 0.3 * ext[i][3] for i in above) else [])
             fid += 1
             ids = {g.frac for i in mem for g in runs[i] if g.frac}
@@ -424,6 +431,17 @@ class PageLayout:
                 right = max([bx1] + [ext[k][1] for k in mem])
                 if -0.3 * fs < left - x1 < 0.6 * fs or -0.3 * fs < x0 - right < 0.6 * fs:
                     parent[find(i)] = find(mem[0])
+
+    @staticmethod
+    def _is_fraction(above, below, bx0, bx1) -> bool:
+        """A fraction bar is as wide as its longer side and both sides are centred on it; a table rule is not."""
+        wide = 0.0
+        for side in (above, below):
+            x0, x1, fs = min(e[0] for e in side), max(e[1] for e in side), max(e[3] for e in side)
+            if abs((x0 + x1) - (bx0 + bx1)) / 2 > 0.3 * fs + 0.02 * (bx1 - bx0):
+                return False
+            wide = max(wide, (x1 - x0 + 0.9 * fs) / max(bx1 - bx0, 0.1))
+        return wide >= 1
 
     def _justified(self, segs: list[Seg]) -> list[Seg]:
         """Re-join lines whose justified word gaps are wider than the split threshold."""
@@ -471,9 +489,9 @@ class PageLayout:
             gap = gs[i].x - gs[i - 1].x1
             if gap > 0.16 * s.fs or (gs[i - 1].sp and gap > 0.06 * s.fs):
                 head = "".join(g.t for g in gs[:i])
-                b = bool(BULLET_ONLY.match(head)) or (i == 1 and gs[0].atom and gap > 0.25 * s.fs)
+                b = bool(BULLET_ONLY.match(head)) or (head == "o" and gap > 0.45 * s.fs) or (i == 1 and gs[0].atom and gap > 0.25 * s.fs)
                 if (b and gap > 0.2 * s.fs) or (NUMBERING.match(head) and gap > 0.4 * s.fs) or \
-                        (ROWLABEL.match(head) and gap > 0.42 * s.fs):
+                        (ROWLABEL.match(head) and gap > 0.37 * s.fs):
                     if gap > 0.25 * s.fs and all(abs(g.rise) < 0.01 for g in gs[:i]):
                         return [Seg(gs[:i]).finish(), Seg(gs[i:]).finish()]
                 break
@@ -489,6 +507,10 @@ class PageLayout:
                 while j + 1 < len(gs) and gs[j + 1].t == gs[i].t:
                     j += 1
                 wide = j == i and i and i == len(gs) - 1 and (gs[i - 1].sp or gs[i].x - gs[i - 1].x1 > 0.3 * s.fs)
+                rest = "".join((" " if g.sp else "") + g.t for g in gs[j + 1:])
+                if i and 1 <= j - i <= 5 and len(re.findall(r"[^\W\d_]{3,}", rest)) >= 2:
+                    i = j + 1       # an ellipsis inside a sentence
+                    continue
                 if j - i >= 3 or (j > i and gs[i + 1].x - gs[i].x1 > 0.4 * s.fs) or wide:
                     if i > start:
                         out.append(Seg(gs[start:i]).finish())
@@ -511,6 +533,8 @@ class PageLayout:
             if r[0] - 1 <= s.x0 + 0.5 and r[2] + 1 >= s.x1 - 0.5 and r[1] <= cy <= r[3]:
                 if best is None or (r[2] - r[0]) * (r[3] - r[1]) < (best[2] - best[0]) * (best[3] - best[1]):
                     best = r
+        if best and best[3] - best[1] < 1.6 * s.fs and best[2] - best[0] < s.width + 1.2 * s.fs:
+            return None         # shading behind one line, not a cell
         return best
 
     @staticmethod
@@ -521,7 +545,7 @@ class PageLayout:
         for s in segs:
             k = int(s.y // 6)
             s.marked = any(0 < s.x0 - o.x1 < 6 * s.fs and abs(o.y - s.y) < 0.3 * s.fs and
-                           (BULLET_ONLY.match(o.text.strip()) or NUMBERING.match(o.text.strip()) or
+                           (o.text.strip() == "o" or BULLET_ONLY.match(o.text.strip()) or NUMBERING.match(o.text.strip()) or
                             ROWLABEL.match(o.text.strip()))
                            for q in (k - 1, k, k + 1) for o in rows.get(q, ()) if o is not s)
             s.siblings = sum(1 for q in (k - 1, k, k + 1) for o in rows.get(q, ())
@@ -536,6 +560,7 @@ class PageLayout:
         for s in segs:
             right[(round(s.x0 / 3), round(s.fs))].append(s.x1)
         self._right = right
+        self._row = segs
         blocks: list[Block] = []
         open_: list[Block] = []
         for s in segs:
@@ -548,6 +573,8 @@ class PageLayout:
                 ov = min(a.x1, s.x1) - max(a.x0, s.x0)
                 if ov <= 0:
                     continue
+                if (a.text.strip() == "o" or BULLET_ONLY.match(a.text.strip())) and len(b.lines) == 1:
+                    continue        # the text beside the bullet goes on, not the bullet
                 if d < bd - 0.1:
                     best, bd = b, d
             if best is not None and self._mergeable(best, s, bd):
@@ -583,10 +610,14 @@ class PageLayout:
         first = st.split()[0]
         if first[0] in "•◦‣▪■●►➢✓" or (NUMBERING.match(first) and len(st.split()) > 1 and at.endswith(TERMINAL)):
             return False
+        if at.endswith(TERMINAL) and (re.match(r"^[A-Z0-9]{1,2}[—–]", first) or st[0].isdigit() and s.gs[0].fs < 0.8 * s.fs):
+            return False
         if a.box != s.box or s.marked:
             return False
         lo, hi = min(a.x0, s.x0), max(a.x1, s.x1)
         for r in self.hr:
+            if a.y - r[3] < 0.24 * fs and r[0] > a.x0 - 1 and r[2] < a.x1 + 1 and r[2] - r[0] < 0.97 * a.width:
+                continue        # an underlined phrase
             if s.y + 0.75 * fs < r[3] and r[1] < a.y - 0.05 * fs and min(r[2], hi) - max(r[0], lo) > 0.4 * (hi - lo):
                 return False
         lower = st[0].islower()
@@ -601,7 +632,7 @@ class PageLayout:
             return False
         if a.siblings >= 2 and s.siblings >= 2 and not cont and short:
             return False
-        if not same_look and not (cont and self._full(b, s)):
+        if not same_look and not (cont and (self._full(b, s) or a.width > 20 * fs and d < 1.6 * fs)):
             return False
 
         left = abs(a.x0 - s.x0) < 0.4 * fs
@@ -609,14 +640,16 @@ class PageLayout:
         if left or (len(b.lines) == 1 and -5 * fs < s.x0 - a.x0 < 5 * fs and
                     abs(a.cx - s.cx) > 0.5 * fs) or (len(b.lines) > 1 and abs(s.x0 - b.lines[1].x0) < 0.4 * fs):
             if not left and len(b.lines) == 1:
-                return self._full(b, s) and (a.x1 - a.x0 > 8 * fs)
+                return self._full(b, s) and (a.x1 - a.x0 > 8 * fs) or cont and d < 1.6 * fs and (a.marked or a.width > 15 * fs)
             if len(b.lines) > 1 and s.x0 > block_left + 0.8 * fs and abs(s.x0 - b.lines[1].x0) > 0.4 * fs:
                 return False
-            return self._full(b, s) or cont
+            return (self._full(b, s) and not self._loose(a, s)) or cont
         centered = abs(a.cx - s.cx) < 0.5 * fs
         if centered and len(b.lines) > 1:
             centered = max(l.x0 for l in b.lines) - block_left > 0.4 * fs or \
                 max(l.width for l in b.lines) - min(l.width for l in b.lines) < 0.4 * fs
+        if centered and s.siblings and not cont and a.siblings != s.siblings and abs(a.cx - s.cx) > 0.12 * fs:
+            return False        # another cell that happens to sit below
         rightal = abs(a.x1 - s.x1) < 0.3 * fs
         if centered or rightal:
             if d > 1.7 * fs:
@@ -634,6 +667,20 @@ class PageLayout:
             if is_cjk((p.t or " ")[0]):
                 return p.x1 - x0
         return s.x1 - x0
+
+    def _loose(self, a: Seg, s: Seg) -> bool:
+        """Short stacked lines with plenty of free room beside them were broken on purpose."""
+        fs = a.fs
+        if max(a.width, s.width) > 16 * fs or s.text.strip()[:1].islower():
+            return False
+        edge = max(q.x1 for q in self._row)
+        for q in self._row:
+            if q.x0 > max(a.x1, s.x1) - 0.1 * fs and (abs(q.y - a.y) < fs or abs(q.y - s.y) < fs):
+                edge = min(edge, q.x0 - fs)
+        for r in self.hr:       # a frame or column rule closes the room earlier
+            if r[0] - 2 < a.x0 < r[2] and r[1] - 3 * fs < a.y < r[3] + 3 * fs:
+                edge = min(edge, r[2])
+        return a.x1 + 0.3 * fs + self._first_word(s) < a.x0 + 0.5 * (edge - a.x0)
 
     def _full(self, b: Block, s: Seg) -> bool:
         """True when the first word of `s` would not have fitted at the end of the previous line."""
@@ -774,7 +821,9 @@ class PageLayout:
             dr = max(l.x1 for l in ls[:-1]) - min(l.x1 for l in ls[:-1])
             dra = max(l.x1 for l in ls) - min(l.x1 for l in ls)
             dc = max(l.cx for l in ls) - min(l.cx for l in ls)
-            if dl <= tol or (len(ls) == 2 and abs(ls[0].x0 - ls[1].x0) < 5 * fs and dc > 2 * tol and dra > tol):
+            hang = len(ls) == 2 and 0.6 * fs < ls[0].x0 - ls[1].x0 < 4 * fs and ls[0].width > 15 * fs and \
+                sum(1 for o in blocks for l in o.lines if abs(l.x0 - ls[1].x0) < 0.5) > 3
+            if dl <= tol or hang or (len(ls) == 2 and abs(ls[0].x0 - ls[1].x0) < 5 * fs and dc > 2 * tol and dra > tol):
                 b.align = "left"
                 b.indent = ls[0].x0 - ls[1].x0
                 if abs(b.indent) < 0.25 * fs:
@@ -1036,6 +1085,17 @@ class PageLayout:
             b.kind = "formula"
 
 
+def _tied(info, buckets, i, step) -> bool:
+    """Is run `i` an index sitting right behind a larger glyph?"""
+    x0, x1, y, fs, _ = info[i]
+    for k in range(int(y // step) - 2, int(y // step) + 3):
+        for j in buckets.get(k, ()):
+            X0, X1, Y, F, _ = info[j]
+            if F > 1.2 * fs and abs(Y - y) < 0.62 * F and -0.2 * F < x0 - X1 < 0.12 * F:
+                return True
+    return False
+
+
 def _esc(t: str) -> str:
     return t.replace("<", "‹").replace(">", "›")
 
@@ -1057,6 +1117,8 @@ def needs_translation(b: Block) -> bool:
     letters = sum(c.isalpha() for c in t)
     if letters <= 2 and any(c.isdigit() for c in t):
         return False
+    if b.base.font.mono and len(re.findall(r"[{}\[\]\\;=<>|&$‹›]|\w\(", t)) > max(1, 0.05 * len(t)):
+        return False        # source code
     # code-like identifiers: AB-1234, X200i
     if " " not in t and any(c.isdigit() for c in t) and letters <= 4:
         return False

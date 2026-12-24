@@ -50,7 +50,7 @@ def profile(name: str) -> Profile:
     alt = os.environ.get("GEMINI_MODEL_FALLBACK", "gemini-3.5-flash-lite")
     if name == "precise":
         return Profile("precise", _uniq([pro, "gemini-3-flash-preview", std]), "low", True)
-    return Profile("standard", _uniq([std, alt]), "low", False)
+    return Profile("standard", _uniq([std, alt]), "minimal", False)
 
 
 def _uniq(xs):
@@ -87,6 +87,7 @@ Accuracy comes first: convey the complete meaning, nothing added, nothing droppe
 - Segments are consecutive pieces of one document (headings, paragraphs, table cells, labels). Use neighbouring segments as context. A segment may begin or end mid-sentence because the page broke there: translate it as the matching fragment, do not complete it.
 - Tags: <s1>…</s1> marks styled text; wrap the corresponding words of the translation in the same tag. <m1>…</m1> is a formula or symbol: copy it unchanged, content included, at the grammatically right place. Every tag of the source appears exactly once in the translation; invent none.
 - Keep numbers, dates' values, units, currency amounts, references, codes, URLs, e-mails and variable names exact. Adapt only the notation (decimal separator, month names) to {name}.
+- Source code, commands and file names stay unchanged; translate only comments and prose.
 - Keep names of people, companies, products and software. Translate names of public institutions, laws and forms only when an accepted {name} form exists.
 - Text already in {name}, or that must not be translated, is returned unchanged.
 - Keep the capitalisation style: an ALL-CAPS heading stays ALL-CAPS.
@@ -230,7 +231,8 @@ class Translator:
         self.report = Report()
         self.src_lang = ""
 
-    async def run(self, segments, progress: Callable[[int, int], None] | None = None, image=None) -> Report:
+    async def run(self, segments, progress: Callable[[int, int], None] | None = None, image=None,
+                  on_done: Callable[[list[int]], None] | None = None) -> Report:
         """`image(page)` returns a base64 JPEG of a scanned page, so recognition errors can be put right."""
         uniq: dict[str, list] = {}
         for s in segments:
@@ -259,6 +261,8 @@ class Translator:
                 todo.append(t)
         if progress:
             progress(done, total)
+        if on_done and result:
+            on_done([s.id for t in result for s in uniq[t]])
 
         batches, cur, size = [], [], 0
         page = {t: g[0].page if g[0].scan and image else -1 for t, g in uniq.items()}
@@ -286,6 +290,8 @@ class Translator:
             done += sum(len(t) for t in batch)
             if progress:
                 progress(min(done, total), total)
+            if on_done:
+                on_done([s.id for t in batch for s in uniq[t]])
 
         await asyncio.gather(*(work(b) for b in batches))
         if errors and (not result or len(errors) > len(batches) * 0.34):

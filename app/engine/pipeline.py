@@ -84,6 +84,8 @@ class Document:
         self.stats = Stats(pages=len(self.pages))
         self.matcher = Matcher(lambda: [f for f in self.fonts._by_id.values() if f])
         self.scans: dict[int, object] = {}      # page -> OCR layout
+        self.placed: dict[int, tuple] = {}      # the same for the translation
+        self.boxes: dict[int, tuple] = {}       # segment -> (x, y, w, h), fractions of the page as displayed
 
     # -- phase 1 -------------------------------------------------------
     def analyse(self, i: int):
@@ -118,6 +120,7 @@ class Document:
                     kind = "head" if b.fs > 1.12 * body or (b.base and b.base.bold) else "label"
                 self.segments.append(Segment(n, i, b.source, kind, self._budget(b), scan=i in self.scans))
                 self.by_block[(i, j)] = n
+                self.boxes[n] = _display_box(b, content.mediabox, content.rotate)
                 n += 1
             if progress:
                 progress(k + 1, len(self.pages))
@@ -264,10 +267,13 @@ class Document:
                 doomed.add(id(g))
         wr = PageWriter(ts, page, content)
         placed_all = []
+        b_index = {id(b): j for j, b in enumerate(lay.blocks)}
         for b, w, f in todo:
             placed = wr.draw(b, f)
             self._leader(wr, b, placed, doomed)
             placed_all.append((b, placed, f))
+            if placed:
+                self.placed[self.by_block[(i, b_index[id(b)])]] = _display_box(b, content.mediabox, content.rotate, placed)
             self.stats.translated += 1
             self.stats.scales.append(round(f.scale, 3))
             if f.scale < 0.9:
@@ -378,6 +384,30 @@ class Document:
             self.pdf.Root["/Lang"] = pikepdf.String(self.lang)
         except Exception:
             pass
+
+
+def _display_box(b: Block, media, rotate, placed=None) -> tuple:
+    """Where a block (or its translation) sits on the page as displayed, in fractions."""
+    t = math.radians(b.angle)
+    rot = (math.cos(t), math.sin(t), -math.sin(t), math.cos(t), 0, 0)
+    if placed:
+        r = (min(d["x"] for d in placed), min(d["y"] for d in placed) - 0.24 * b.fs,
+             max(d["x"] + d["w"] for d in placed), max(d["y"] for d in placed) + 0.85 * b.fs)
+    else:
+        r = (min(l.x0 for l in b.lines), min(l.y - 0.24 * l.fs for l in b.lines),
+             max(l.x1 for l in b.lines), max(l.y + 0.8 * l.fs for l in b.lines))
+    x0, y0, x1, y1 = geom.rect_bbox(rot, *r)
+    mx0, my0, mx1, my1 = media
+    w, h = max(mx1 - mx0, 1), max(my1 - my0, 1)
+    u0, u1, v0, v1 = (x0 - mx0) / w, (x1 - mx0) / w, (my1 - y1) / h, (my1 - y0) / h     # y grows downwards
+    if rotate == 90:
+        u0, u1, v0, v1 = 1 - v1, 1 - v0, u0, u1
+    elif rotate == 180:
+        u0, u1, v0, v1 = 1 - u1, 1 - u0, 1 - v1, 1 - v0
+    elif rotate == 270:
+        u0, u1, v0, v1 = v0, v1, 1 - u1, 1 - u0
+    u0, u1, v0, v1 = (min(1.0, max(0.0, v)) for v in (u0, u1, v0, v1))
+    return tuple(round(v, 4) for v in (u0, v0, u1 - u0, v1 - v0))
 
 
 def _same(a: str, b: str) -> bool:
