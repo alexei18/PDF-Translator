@@ -188,7 +188,10 @@ class Typesetter:
         return words
 
     # -- line breaking -------------------------------------------------
-    def _break(self, words, width, scale, indent=0.0, tz=1.0, hyph=None, min_fill=0.0):
+    def _break(self, words, width, scale, indent=0.0, tz=1.0, hyph=None, min_fill=0.0, room=None):
+        full = width
+        if room:
+            width = room(0, full)
         lines, cur, x = [], [], indent
         k = scale * tz
         i = 0
@@ -204,6 +207,8 @@ class Typesetter:
                         words[i] = parts[1]
                 lines.append(cur)
                 cur, x = [], 0.0
+                if room:
+                    width = room(len(lines), full)
                 continue
             cur.append(w)
             x += need
@@ -257,9 +262,18 @@ class Typesetter:
         slack = max(0.0, y_last - 0.22 * fs - b.limit_b)
         avail = (n0 - 1) * b.lead + slack
         lead1 = b.lead if n0 > 1 else min(b.lead, fs * 1.18)
+        room = None
+        if b.notches and b.align == "left":
+            def room(i, w):
+                y = b.top - i * lead1
+                for y0, y1, x in b.notches:
+                    if y1 > y - 0.15 * fs and y0 < y + 0.7 * fs:
+                        w = min(w, max(x - b.x0, 2 * fs))
+                return w
         hyph = None
         cjk = any(is_cjk(c) for w in words for c in w.text[:1])
-        if not cjk and not self.rtl and (b.justify or w0 < 14 * fs) and n0 > 1:
+        head = b.base.bold and n0 < 4
+        if not cjk and not self.rtl and n0 > 1 and (b.justify or (w0 < 14 * fs and not head) or longest > w0):
             hyph = _hyphenator(self.lang)
         min_scale = max(0.42, min(0.95, 4.2 / fs))
         best: Fit | None = None
@@ -276,7 +290,7 @@ class Typesetter:
                     if n0 == 1 and total * s * tz <= W * 1.002:
                         lines = [list(words)]
                     else:
-                        lines = self._break(words, W, s, ind, tz, hyph, 0.12)
+                        lines = self._break(words, W, s, ind, tz, hyph, 0.12, room)
                     n = len(lines)
                     over = max((self._line_w(l, s * tz) for l in lines), default=0) > W * 1.004 + (0 if n > 1 else 0.5)
                     if over and s > min_scale + 0.03:
@@ -299,7 +313,7 @@ class Typesetter:
         if best is None:
             s = min_scale
             W = widths[-1]
-            lines = self._break(words, W, s, 0, 0.9) if n0 > 1 or slack > b.lead else [list(words)]
+            lines = self._break(words, W, s, 0, 0.9, None, 0, room) if n0 > 1 or slack > b.lead else [list(words)]
             need = max(1, len(lines) - 1)
             ld = min(b.lead, max(avail / need, fs * s * 0.95))
             m = max((self._line_w(l, s) for l in lines), default=1)
@@ -440,7 +454,11 @@ class PageWriter:
                 x = b.x0 + ind
             if b.justify and not last:
                 gaps = sum(1 for j, w in enumerate(line) if j and w.space)
-                room = f.width - (ind if align in ("left", "rtl") else 0) - lw
+                rw = f.width
+                for y0, y1, nx in b.notches:
+                    if y1 > y - 0.15 * b.fs and y0 < y + 0.7 * b.fs:
+                        rw = min(rw, nx - b.x0)
+                room = rw - (ind if align in ("left", "rtl") else 0) - lw
                 if gaps and 0 < room < gaps * 0.95 * b.fs:
                     stretch = room / gaps
                     if align == "rtl":

@@ -81,7 +81,7 @@ class Document:
         self.by_block: dict[tuple[int, int], int] = {}
         self.outline: list = []
         self.stats = Stats(pages=len(self.pages))
-        self.matcher = Matcher()
+        self.matcher = Matcher(lambda: [f for f in self.fonts._by_id.values() if f])
         self.scans: dict[int, object] = {}      # page -> OCR layout
 
     # -- phase 1 -------------------------------------------------------
@@ -255,7 +255,8 @@ class Document:
         """Trim or extend the dot leader so it still meets the title."""
         if not b.leader or not placed:
             return
-        end = max(d["x"] + d["w"] for d in placed)
+        last = max(d["line"] for d in placed)
+        end = max(d["x"] + d["w"] for d in placed if d["line"] == last)
         dots = b.leader
         for g in dots:
             if g.x < end + 0.35 * b.fs:
@@ -361,7 +362,8 @@ def harmonise(ts: Typesetter, todo):
     groups = defaultdict(list)
     for k, (b, w, f) in enumerate(todo):
         st = b.base
-        groups[(round(b.fs, 1), id(st.font), st.paint, len(b.lines) > 1)].append(k)
+        long = len(b.lines) > 1 or b.lines[0].width > 25 * b.fs
+        groups[(round(b.fs, 1), id(st.font), st.paint, long)].append(k)
     out = list(todo)
     for key, ks in groups.items():
         if len(ks) < 2:

@@ -44,6 +44,11 @@ NAME_MAP = [
     (r"^(cmss|lmsans|sfss)", "CMU Sans"),
     (r"^(cm[a-z]{1,4}\d|sf[a-z]{2}\d|ec[a-z]{2}\d|lmroman|cmu|latinmodern|computermodern)", "CMU Serif"),
     (r"segoeui|opensans|droidsans", "Open Sans"),
+    (r"franklin", "Libre Franklin"),
+    (r"baskerville", "Libre Baskerville"),
+    (r"bodoni", "Libre Bodoni"),
+    (r"caslon", "Libre Caslon Text"),
+    (r"trebuchet", "Fira Sans"),
     (r"garamond", "EB Garamond"),
     (r"sourcesans", "Source Sans 3"),
     (r"proximanova|gotham|montserrat", "Montserrat"),
@@ -272,10 +277,21 @@ def _compare(font: PdfFont, face: Face, hs: float = 1.0):
 class Matcher:
     """Per-document choice of a look-alike for each PDF font."""
 
-    def __init__(self):
+    def __init__(self, pool=None):
         self._memo: dict = {}
+        self._fam: dict = {}
+        self.pool = pool        # callable returning every font of the document
 
     def family(self, font: PdfFont) -> str:
+        """Members of one PDF family (regular, bold...) must map to one replacement family."""
+        stem = re.split(r"[-,]", font.name)[0].lower()
+        if stem not in self._fam:
+            kin = [f for f in (self.pool() if self.pool else []) if re.split(r"[-,]", f.name)[0].lower() == stem]
+            lead = max(kin or [font], key=lambda f: (not f.italic, len(f.seen)))
+            self._fam[stem] = self._pick(lead)
+        return self._fam[stem]
+
+    def _pick(self, font: PdfFont) -> str:
         n = re.sub(r"[^a-z0-9]", "", re.split(r"[-,]", font.name)[0].lower())
         g = _google_names()
         base = re.sub(r"(regular|roman|book|medium|semibold|bold|light|black|italic|thin|extra|semi|mt|ps|std|pro|lt)+$", "", n)

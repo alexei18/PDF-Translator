@@ -13,6 +13,7 @@ from .pdffont import PdfFont
 BULLETS = set("•◦‣▪▫■□●○◆◇►▶➢➤✓✔✗✘·∙⁃❖★☆→⇒–—*-o§")
 BULLET_ONLY = re.compile(r"^[•◦‣▪▫■□●○◆◇►▶➢➤✓✔✗✘·∙⁃❖★☆→⇒–—*\-]+$")
 NUMBERING = re.compile(r"^(\(?(\d{1,3}|[a-zA-Z]|[ivxIVX]{1,5})[.)]|\d{1,2}(\.\d{1,2}){1,4}\.?)$")
+ROWLABEL = re.compile(r"^(\d{1,3}[a-z]?|\(?[a-z0-9]{1,2}\))$")
 TERMINAL = tuple(".:;!?…。！？：")
 
 
@@ -72,6 +73,7 @@ class Seg:
     fs: float = 0
     order: int = 0
     siblings: int = 0
+    marked: bool = False    # has its own bullet or number to the left
     dom: tuple = ()
     box: tuple | None = None
 
@@ -141,6 +143,7 @@ class Block:
     limit_l: float = 0.0
     limit_r: float = 0.0
     limit_b: float = 0.0
+    notches: list = field(default_factory=list) # (y0, y1, x): things sitting to the right of some lines
     justify: bool = False
     kind: str = "para"
     leader: list = field(default_factory=list)  # dot leader that follows (tables of contents)
@@ -158,6 +161,9 @@ class Block:
     def order(self):
         return self.lines[0].order
 
+    def width_em(self):
+        return (self.x1 - self.x0) / max(self.fs, 0.1)
+
 
 def with_spaces(gs: list[G]):
     """Yield (char(s), G) with inferred spaces as (' ', None)."""
@@ -169,7 +175,7 @@ def with_spaces(gs: list[G]):
     for g in gs:
         if prev is not None:
             gap = (g.x - prev.x1) / max(prev.fs, 0.1)
-            if prev.sp or gap - track > (0.16 if track < 0.05 else 0.25):
+            if (prev.sp and gap > 0.06) or gap - track > (0.16 if track < 0.05 else 0.25):
                 yield " ", None
         yield g.t, g
         prev = g
@@ -333,6 +339,7 @@ class PageLayout:
 
         self._fractions(runs, find, parent)
         info = [(min(g.x for g in r), max(g.x1 for g in r), r[0].y, max(g.fs for g in r), r[-1].sp) for r in runs]
+        solid = [any(c.isalnum() for g in r for c in g.t) for r in runs]
         buckets = defaultdict(list)
         step = 8.0
         for i, (x0, x1, y, fs, _) in enumerate(info):
@@ -352,8 +359,8 @@ class PageLayout:
                     if abs(Y - y) <= 0.12 * small:
                         if big > 2.2 * small:
                             continue
-                        lim = (1.3 if sp else 0.9) * small if big < 1.3 * small else 0.6 * small
-                    elif small <= 0.82 * big and -0.38 * big < dy < 0.62 * big:
+                        lim = (1.3 if sp else 0.9) * small if big < 1.25 * small else 0.3 * small
+                    elif small <= 0.82 * big and solid[i if fs >= F else j] and -0.38 * big < dy < 0.62 * big:
                         lim = 0.22 * big
                     else:
                         continue
@@ -458,10 +465,11 @@ class PageLayout:
             return [s]
         for i in range(1, min(8, len(gs))):
             gap = gs[i].x - gs[i - 1].x1
-            if gap > 0.16 * s.fs or gs[i - 1].sp:
+            if gap > 0.16 * s.fs or (gs[i - 1].sp and gap > 0.06 * s.fs):
                 head = "".join(g.t for g in gs[:i])
                 b = bool(BULLET_ONLY.match(head)) or (i == 1 and gs[0].atom and gap > 0.25 * s.fs)
-                if (b and gap > 0.2 * s.fs) or (NUMBERING.match(head) and gap > 0.42 * s.fs):
+                if (b and gap > 0.2 * s.fs) or (NUMBERING.match(head) and gap > 0.4 * s.fs) or \
+                        (ROWLABEL.match(head) and gap > 0.42 * s.fs):
                     if gap > 0.25 * s.fs and all(abs(g.rise) < 0.01 for g in gs[:i]):
                         return [Seg(gs[:i]).finish(), Seg(gs[i:]).finish()]
                 break
@@ -476,7 +484,7 @@ class PageLayout:
                 j = i
                 while j + 1 < len(gs) and gs[j + 1].t == gs[i].t:
                     j += 1
-                wide = j == i and i and gs[i].x - gs[i - 1].x1 > 0.45 * s.fs and i == len(gs) - 1
+                wide = j == i and i and i == len(gs) - 1 and (gs[i - 1].sp or gs[i].x - gs[i - 1].x1 > 0.3 * s.fs)
                 if j - i >= 3 or (j > i and gs[i + 1].x - gs[i].x1 > 0.4 * s.fs) or wide:
                     if i > start:
                         out.append(Seg(gs[start:i]).finish())
@@ -508,6 +516,10 @@ class PageLayout:
             rows[int(s.y // 6)].append(s)
         for s in segs:
             k = int(s.y // 6)
+            s.marked = any(0 < s.x0 - o.x1 < 6 * s.fs and abs(o.y - s.y) < 0.3 * s.fs and
+                           (BULLET_ONLY.match(o.text.strip()) or NUMBERING.match(o.text.strip()) or
+                            ROWLABEL.match(o.text.strip()))
+                           for q in (k - 1, k, k + 1) for o in rows.get(q, ()) if o is not s)
             s.siblings = sum(1 for q in (k - 1, k, k + 1) for o in rows.get(q, ())
                              if o is not s and abs(o.y - s.y) < 0.35 * s.fs
                              and not BULLET_ONLY.match(o.text.strip()) and not NUMBERING.match(o.text.strip()))
@@ -567,7 +579,7 @@ class PageLayout:
         first = st.split()[0]
         if first[0] in "•◦‣▪■●►➢✓" or (NUMBERING.match(first) and len(st.split()) > 1 and at.endswith(TERMINAL)):
             return False
-        if a.box != s.box:
+        if a.box != s.box or s.marked:
             return False
         lo, hi = min(a.x0, s.x0), max(a.x1, s.x1)
         for r in self.hr:
@@ -598,6 +610,9 @@ class PageLayout:
                 return False
             return self._full(b, s) or cont
         centered = abs(a.cx - s.cx) < 0.5 * fs
+        if centered and len(b.lines) > 1:
+            centered = max(l.x0 for l in b.lines) - block_left > 0.4 * fs or \
+                max(l.width for l in b.lines) - min(l.width for l in b.lines) < 0.4 * fs
         rightal = abs(a.x1 - s.x1) < 0.3 * fs
         if centered or rightal:
             if d > 1.7 * fs:
@@ -640,7 +655,8 @@ class PageLayout:
             x0, x1 = min(l.x0 for l in b.lines), max(l.x1 for l in b.lines)
             hi, lo = b.lines[0].y, b.lines[-1].y
             fs = b.lines[0].fs
-            for o in blocks:
+            frags = sorted(blocks, key=lambda o: (bool(re.search(r"[^\W\d_]{3}", o.lines[0].text)), o.lines[0].x0))
+            for o in frags:
                 if o is b or id(o) in gone or len(o.lines) > 1:
                     continue
                 s = o.lines[0]
@@ -648,9 +664,21 @@ class PageLayout:
                     continue
                 if s.fs > 1.25 * fs or (s.siblings == 0 and s.fs > 0.95 * fs):
                     continue
-                ln = min(b.lines, key=lambda l: abs(l.y - s.y) + (0 if l.x0 - 3 * fs < s.x0 and s.x1 < l.x1 + 12 * fs else 50))
+                def dist(l):
+                    if abs(l.y - s.y) > 1.1 * fs:
+                        return 99.0
+                    return max(0.0, min(max(s.x0 - g.x1, g.x - s.x1) for g in l.gs) / fs) + 0.3 * abs(l.y - s.y) / fs
+                ln = min(b.lines, key=dist)
                 near = min((max(s.x0 - g.x1, g.x - s.x1) for g in ln.gs), default=99)
                 if abs(ln.y - s.y) > 1.1 * fs or near > 1.6 * fs:
+                    continue
+                wordy = bool(re.search(r"[^\W\d_]{3}", s.text))
+                if wordy:
+                    # running text only continues here when a formula glyph links the two
+                    g0 = min(ln.gs, key=lambda g: abs(g.x1 - s.x0))
+                    if not (g0.atom or s.gs[0].atom) or abs(ln.y - s.y) > 0.1 * fs or abs(g0.x1 - s.x0) > 1.2 * fs:
+                        continue
+                elif not any(g.atom for g in s.gs) and s.fs > 0.85 * fs:
                     continue
                 if abs(ln.y - s.y) > 0.1 * fs or s.fs < 0.85 * fs or not re.search(r"[^\W\d_]{3}", s.text):
                     for g in s.gs:
@@ -689,6 +717,8 @@ class PageLayout:
         self.margin_l = xs0[max(0, len(xs0) // 50)]
         self.margin_r = max(xs1[-1 - len(xs1) // 100], R - (self.margin_l - L)) if len(segs) > 4 else R - (R - L) * 0.05
         self.margin_r = min(self.margin_r, R - 6)
+        flows = [b.lines[-1].y - 0.22 * b.lines[-1].fs for b in blocks if len(b.lines) > 1]
+        self.margin_b = min(flows) if flows else B
         for b in blocks:
             ls = b.lines
             b.fs = Counter(round(l.fs, 1) for l in ls).most_common(1)[0][0]
@@ -700,6 +730,11 @@ class PageLayout:
                 b.lead = b.fs * 1.2
             self._align(b, blocks)
         dots = [s for s in segs if len(s.gs) >= 1 and set(s.text.replace(" ", "")) <= set(".…·_") and s.text.strip()]
+        edges = [b.x1 for b in blocks if b.justify]
+        for b in blocks:
+            if len(b.lines) == 2 and b.align == "left" and b.width_em() > 14 and \
+                    any(abs(e - b.lines[0].x1) < 0.12 * b.fs for e in edges):
+                b.justify = True
         for b in blocks:
             lead = []
             if dots and any(c.isalpha() for c in b.lines[-1].text):
@@ -735,7 +770,10 @@ class PageLayout:
                 if abs(b.indent) < 0.25 * fs:
                     b.indent = 0.0
                 b.x0 = min(l.x0 for l in ls[1:])
-                b.justify = len(ls) > 2 and dr <= 0.12 * fs and b.x1 - b.x0 > 10 * fs
+                edges = sorted(l.x1 for l in ls[:-1])
+                hi = edges[len(edges) // 2]
+                same = sum(1 for e in edges if abs(e - hi) < 0.12 * fs)
+                b.justify = len(ls) > 2 and same >= 0.75 * len(edges) and dr < 1.2 * fs and b.x1 - b.x0 > 10 * fs
                 if dl <= tol and dc <= tol and dra <= tol and len(ls) == 2:
                     b.justify = False
             elif dc <= 2 * tol:
@@ -796,11 +834,20 @@ class PageLayout:
                     r = min(r, max(b.x1, x0 - pd))
                 if x1 <= b.x0 + 0.3 * fs:
                     l = max(l, min(b.x0, x1 + pd))
+                elif b.x0 + 2 * fs < x0 < b.x1:
+                    b.notches.append((y0, y1, x0 - min(pd, 0.35 * fs)))
+        if len(b.lines) > 1:
+            col = [s.x1 for s in segs if abs(s.x0 - b.x0) < 1.6 * fs and abs(s.fs - fs) < 0.15 * fs and s.width > 8 * fs]
+            if len(col) >= 4:
+                r = min(r, max(max(col), b.x1))
         b.limit_l, b.limit_r = min(l, b.x0), max(r, b.x1)
         lo, hi = b.x0, b.x1
+        if y_bot > self.margin_b:
+            bottom = max(bottom, self.margin_b)
         for x0, y0, x1, y1, pd in obst + [(*v, 0.0) for v in self.hr]:
             if y1 <= y_bot + 0.25 * fs and x1 > lo and x0 < hi:
-                bottom = max(bottom, y1 + 0.12 * fs)
+                # never eat the whole gap: spacing between paragraphs is part of the look
+                bottom = max(bottom, y1 + max(0.12 * fs, 0.4 * (y_bot - y1)))
         b.limit_b = min(bottom, y_bot)
 
     # -- styled text ---------------------------------------------------
@@ -842,6 +889,8 @@ class PageLayout:
                 nxt = ln.gs[0].t or " "
                 if prev.endswith(("-", "\u2010")) and len(seq) > 1 and seq[-2][0].isalpha() and nxt[0].islower():
                     seq.pop()
+                elif prev.endswith("-") and len(seq) > 1 and seq[-2][0].isalnum() and nxt[0].isalnum():
+                    pass
                 elif prev and nxt and is_cjk(prev[-1]) and is_cjk(nxt[0]):
                     pass
                 elif prev != " ":
@@ -998,6 +1047,8 @@ def needs_translation(b: Block) -> bool:
         return False
     # code-like identifiers: AB-1234, X200i
     if " " not in t and any(c.isdigit() for c in t) and letters <= 4:
+        return False
+    if re.fullmatch(r"[ivxlc]{1,6}|[IVXLC]{2,6}", t):
         return False
     if re.fullmatch(r"[A-Za-z]\.?|\(?[a-zA-Z]\)", t):
         return False

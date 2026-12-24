@@ -353,7 +353,7 @@ class PdfFont:
     @cached_property
     def bold(self) -> bool:
         low = self.name.lower()
-        if re.search(r"(semi|demi)?bold|black|heavy|[-_,]bd|medi\b|cmbx|sfbx|ecbx|[-_]sb\b", low):
+        if re.search(r"(semi|demi)?bold|black|heavy|demi\b|[-_,](bd|dm|hv|blk?|sb|dmcn|bdcn|blkcn)(it|cn|ou)?\b|medi\b|cmbx|sfbx|ecbx", low):
             return True
         if self.desc is not None:
             if _num(self.desc.get("/FontWeight", 0)) >= 600:
@@ -372,6 +372,12 @@ class PdfFont:
                        (r"black|heavy", 900), (r"bold", 700), (r"medium", 500)):
             if re.search(pat, low):
                 return w
+        if re.search(r"[-_,]dm(it|cn)?\b", low):
+            return 600
+        if re.search(r"[-_,]md(it|cn)?\b", low):
+            return 500
+        if re.search(r"[-_,]lt(it|cn)?\b", low):
+            return 300
         return 700 if self.bold else 400
 
     @cached_property
