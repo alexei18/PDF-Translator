@@ -1,5 +1,11 @@
 node_modules/
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+data/
 uploads/
+web/dist/
 .env
 *.pdf
 google-credentials.json
