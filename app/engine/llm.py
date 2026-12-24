@@ -1,7 +1,7 @@
 """Thin async client for OpenAI-compatible chat endpoints.
 
-Gemini (API key), Gemini on Vertex AI (service account) and OpenAI-style
-servers all speak this dialect, so one small client covers them.
+The Gemini API and OpenAI-style servers both speak this dialect, so one small
+client covers them.
 """
 from __future__ import annotations
 
@@ -58,45 +58,21 @@ class Usage:
 
 class Client:
     def __init__(self, concurrency: int | None = None):
-        self.project = os.environ.get("GOOGLE_CLOUD_PROJECT")
-        self.key = os.environ.get("GEMINI_API_KEY")
+        self.key = os.environ.get("GEMINI_API_KEY", "").strip()
         self.base = os.environ.get("LLM_BASE_URL")
         self.sem = asyncio.Semaphore(concurrency or int(os.environ.get("LLM_CONCURRENCY", "6")))
         self.usage = Usage()
         self.limited: dict[str, float] = {}     # model -> when its rate limit is over
-        self._token = None
-        self._exp = 0.0
-        self.vertex = False
         if self.base:
             self.key = os.environ.get("LLM_API_KEY", self.key)
         elif self.key:
             self.base = "https://generativelanguage.googleapis.com/v1beta/openai"
-        elif self.project:
-            loc = os.environ.get("GOOGLE_CLOUD_LOCATION", "global")
-            host = "aiplatform.googleapis.com" if loc == "global" else f"{loc}-aiplatform.googleapis.com"
-            self.base = f"https://{host}/v1/projects/{self.project}/locations/{loc}/endpoints/openapi"
-            self.vertex = True
         else:
-            raise LLMError("No translation provider configured: set GEMINI_API_KEY or GOOGLE_CLOUD_PROJECT")
+            raise LLMError("No translation provider configured: set GEMINI_API_KEY")
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(60, connect=15))
 
     async def close(self):
         await self.http.aclose()
-
-    async def _auth(self) -> str:
-        if not self.vertex:
-            return self.key or ""
-        if time.time() > self._exp - 120:
-            def refresh():
-                import google.auth
-                from google.auth.transport.requests import Request
-                cred, _ = google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
-                cred.refresh(Request())
-                return cred
-            c = await asyncio.to_thread(refresh)
-            self._token = c.token
-            self._exp = c.expiry.timestamp() if c.expiry else time.time() + 1800
-        return self._token
 
     async def json(self, models: list[str], system: str, user, schema: dict, effort: str | None = "low",
                    max_tokens: int = 32000, attempts: int = 7):
@@ -114,7 +90,7 @@ class Client:
                 await asyncio.sleep(max(0.0, min(65.0, min(self.limited[m] for m in models) - time.monotonic())) + random.random())
             model = models[at % len(models)]
             body = {
-                "model": ("google/" + model) if self.vertex and "/" not in model else model,
+                "model": model,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                 "response_format": {"type": "json_schema", "json_schema": {"name": "result", "schema": schema}},
                 "max_tokens": max_tokens,
@@ -124,7 +100,7 @@ class Client:
             try:
                 async with self.sem:
                     r = await self.http.post(f"{self.base}/chat/completions", json=body,
-                                             headers={"Authorization": f"Bearer {await self._auth()}"},
+                                             headers={"Authorization": f"Bearer {self.key}"},
                                              timeout=httpx.Timeout(patience, connect=15))
                 if r.status_code == 200:
                     d = r.json()

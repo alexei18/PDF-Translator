@@ -54,7 +54,7 @@ async def headers(request: Request, call_next):
 
 def configured() -> bool:
     e = os.environ.get
-    return bool(e("GEMINI_API_KEY") or e("GOOGLE_CLOUD_PROJECT") or e("LLM_BASE_URL"))
+    return bool(e("GEMINI_API_KEY", "").strip() or e("LLM_BASE_URL"))
 
 
 @app.get("/api/health")

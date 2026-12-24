@@ -29,7 +29,7 @@ npm --prefix web ci && npm --prefix web run build
 cp .env.example .env
 ```
 
-Put a `GEMINI_API_KEY` in `.env`, or the Vertex AI settings, then:
+Put a `GEMINI_API_KEY` in `.env` ([get one here](https://aistudio.google.com/apikey)), then:
 
 ```bash
 python -m app
@@ -47,14 +47,13 @@ docker build -t pdf-translator .
 docker run --env-file .env -p 8000:8000 -v pdf-data:/data pdf-translator
 ```
 
-Railway finds the `Dockerfile` by itself and sets `PORT`. Mount a volume at `/data` to keep the translation memory between deploys.
+Railway finds the `Dockerfile` by itself and sets `PORT`; add `GEMINI_API_KEY` to the service variables. Mount a volume at `/data` to keep the translation memory between deploys.
 
 ## Settings
 
 | Variable | Default | |
 |---|---|---|
 | `GEMINI_API_KEY` | | Gemini API key |
-| `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` | , `global` | Vertex AI instead of a key |
 | `LLM_BASE_URL`, `LLM_API_KEY` | | any other OpenAI-compatible service |
 | `GEMINI_MODEL` | `gemini-3.1-flash-lite` | model for Standard |
 | `GEMINI_MODEL_PRECISE` | `gemini-3.8-flash` | model for Precise, which also reviews its own translation |
