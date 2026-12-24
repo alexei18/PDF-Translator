@@ -9,3 +9,4 @@ web/dist/
 .env
 *.pdf
 google-credentials.json
+!web/public/demo/**/*.pdf

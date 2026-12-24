@@ -29,6 +29,7 @@ export default function Setup({ file, config, onBack, onStarted }: {
 }) {
   const { t, lang, money, ui, num, err } = useI18n()
   const [target, setTarget] = useState(() => {
+    if (file.lang) return file.lang
     let s: string | null = null
     try { s = localStorage.getItem(LAST) } catch { /* private mode */ }
     return s && config.languages.includes(s) ? s : ui

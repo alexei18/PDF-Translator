@@ -1,5 +1,7 @@
+import { demo } from './demo'
+
 export type FileInfo = {
-  id: string; name: string; pages: number; bytes: number; chars: number; scanned: boolean; images?: boolean
+  id: string; name: string; pages: number; bytes: number; chars: number; scanned: boolean; images?: boolean; lang?: string
   sizes: [number, number][]; estimate: { standard: number; precise: number }
 }
 export type Config = { languages: string[]; max_mb: number; max_pages: number; keep_hours: number; configured: boolean }
@@ -49,7 +51,7 @@ const post = (body: unknown): RequestInit => ({
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
 })
 
-export const api = {
+const server = {
   config: () => call<Config>('/config'),
   job: (id: string) => call<Snapshot & { job: JobMeta }>(`/jobs/${id}`),
   segments: (id: string) => call<Segment[]>(`/jobs/${id}/segments`),
@@ -91,6 +93,11 @@ export const api = {
     return () => es.close()
   },
 }
+
+export type Api = typeof server
+/** Built with VITE_DEMO=1 the page runs without a server, on translations made beforehand. */
+export const DEMO = import.meta.env.VITE_DEMO === '1'
+export const api: Api = DEMO ? demo : server
 
 export type Recent = { id: string; name: string; lang: string; pages: number; at: number }
 const KEY = 'pdf_translator_recent'

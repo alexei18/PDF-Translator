@@ -3,6 +3,8 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 export type Ui = 'en' | 'ro' | 'ru'
 
 const en = {
+  demoStrip: 'Demo: files are not uploaded or translated here. You see documents translated beforehand with the real app.', demoOpen: 'Open an example', demoPick: 'Pick another example under the page',
+  e_demo_only: 'The demo has only the standard translation of the whole document, into the language already selected.', e_demo_edit: 'The demo cannot set changes into the PDF. In the full app the page is updated within seconds.',
   title1: 'Another language.', title2: 'The same page.',
   lead: 'Only the words change. Tables, columns, formulas, stamps and pictures stay exactly where they were.',
   choose: 'Choose a PDF', dropHint: 'or drop it anywhere on the page', limits: 'Up to {mb} MB and {pages} pages',
@@ -50,6 +52,8 @@ type Dict = typeof en
 export type Key = keyof Dict
 
 const ro: Dict = {
+  demoStrip: 'Versiune demonstrativă: aici fișierele nu se încarcă și nu se traduc. Vezi documente traduse dinainte cu aplicația reală.', demoOpen: 'Deschide un exemplu', demoPick: 'Alege alt exemplu sub pagină',
+  e_demo_only: 'Demonstrația are doar traducerea standard a întregului document, în limba deja selectată.', e_demo_edit: 'În demonstrație modificările nu pot fi culese în PDF. În aplicația completă pagina se actualizează în câteva secunde.',
   title1: 'Altă limbă.', title2: 'Aceeași pagină.',
   lead: 'Se schimbă doar cuvintele. Tabelele, coloanele, formulele, ștampilele și imaginile rămân exact unde erau.',
   choose: 'Alege un PDF', dropHint: 'sau trage-l oriunde pe pagină', limits: 'Până la {mb} MB și {pages} de pagini',
@@ -95,6 +99,8 @@ const ro: Dict = {
 }
 
 const ru: Dict = {
+  demoStrip: 'Демоверсия: файлы здесь не загружаются и не переводятся. Вы видите документы, заранее переведённые настоящим приложением.', demoOpen: 'Открыть пример', demoPick: 'Другой пример можно выбрать под страницей',
+  e_demo_only: 'В демоверсии есть только стандартный перевод всего документа на уже выбранный язык.', e_demo_edit: 'В демоверсии правки нельзя внести в PDF. В полном приложении страница обновляется за несколько секунд.',
   title1: 'Другой язык.', title2: 'Та же страница.',
   lead: 'Меняются только слова. Таблицы, колонки, формулы, печати и рисунки остаются ровно там, где были.',
   choose: 'Выбрать PDF', dropHint: 'или перетащите его на страницу', limits: 'До {mb} МБ и {pages} страниц',

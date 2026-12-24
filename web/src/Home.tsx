@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { recent, type Config } from './api'
+import { DEMO, recent, type Config } from './api'
 import Compare from './Compare'
 import { useI18n, type Key } from './i18n'
 
@@ -10,9 +10,8 @@ const DEMOS = [
 ] as const
 const FACTS: [Key, Key][] = [['factCutT', 'factCut'], ['factCheckT', 'factCheck'], ['factScanT', 'factScan'], ['factPriceT', 'factPrice']]
 
-function Demo() {
+function Demo({ n, setN }: { n: number; setN: (n: number) => void }) {
   const { t, lang } = useI18n()
-  const [n, setN] = useState(0)
   const [pos, setPos] = useState(100)
   const touched = useRef(false)
   const d = DEMOS[n]
@@ -50,10 +49,11 @@ function Demo() {
   )
 }
 
-export default function Home({ config, onFile, sending, onOpen }: {
-  config: Config; onFile: (f: File) => void; sending: number | null; onOpen: (id: string) => void
+export default function Home({ config, onFile, onSample, sending, onOpen }: {
+  config: Config; onFile: (f: File) => void; onSample: (key: string) => void; sending: number | null; onOpen: (id: string) => void
 }) {
   const { t, lang, ui } = useI18n()
+  const [n, setN] = useState(0)
   const input = useRef<HTMLInputElement>(null)
   const [list, setList] = useState(recent.list)
   const fresh = list.filter((r) => Date.now() - r.at < config.keep_hours * 3600e3)
@@ -64,12 +64,12 @@ export default function Home({ config, onFile, sending, onOpen }: {
           <h1><span>{t('title1')}</span> <span>{t('title2')}</span></h1>
           <p className="lead">{t('lead')}</p>
           {!config.configured && <p className="alert inline" role="status">{t('notConfigured')}</p>}
-          <button className="pick" onClick={() => input.current?.click()} disabled={sending !== null}>
-            {sending === null ? <b>{t('choose')}</b> : <b>{sending < 1 ? `${t('uploading')} ${Math.round(sending * 100)}%` : t('opening')}</b>}
-            <span>{t('dropHint')}</span>
+          <button className="pick" onClick={() => (DEMO ? onSample(DEMOS[n].key) : input.current?.click())} disabled={sending !== null}>
+            {sending === null ? <b>{t(DEMO ? 'demoOpen' : 'choose')}</b> : <b>{sending < 1 ? `${t('uploading')} ${Math.round(sending * 100)}%` : t('opening')}</b>}
+            <span>{DEMO ? `${t(DEMOS[n].label)}, ${lang('en')} → ${lang(DEMOS[n].lang)}` : t('dropHint')}</span>
             {sending !== null && <i style={{ transform: `scaleX(${sending})` }} />}
           </button>
-          <p className="limits">{t('limits')}</p>
+          <p className="limits">{t(DEMO ? 'demoPick' : 'limits')}</p>
           <input ref={input} type="file" accept="application/pdf,.pdf" hidden onChange={(e) => {
             const f = e.target.files?.[0]
             e.target.value = ''
@@ -92,7 +92,7 @@ export default function Home({ config, onFile, sending, onOpen }: {
             </section>
           )}
         </div>
-        <Demo />
+        <Demo n={n} setN={setN} />
       </div>
       <section className="facts">
         {FACTS.map(([a, b]) => <div key={a}><h2>{t(a)}</h2><p>{t(b)}</p></div>)}

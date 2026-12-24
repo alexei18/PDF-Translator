@@ -105,3 +105,14 @@ The tests draw their own PDFs and use a local stand-in for the model, so they ne
 This repository is public for viewing purposes only. You are **NOT** allowed to use, copy, modify, distribute, or claim ownership of this code.
 
 The bundled fonts in `assets/fonts` belong to their authors and are distributed under the SIL Open Font License or the Apache License.
+
+## Demo on Vercel (branch `vercel`)
+
+Vercel cannot run the translation server (Tesseract, long child processes, files
+on disk), so this branch builds the interface alone, with `VITE_DEMO=1`. It
+replays three real translations stored in `web/public/demo`; nothing is uploaded
+or translated. `vercel.json` holds all build settings. In the Vercel project set
+the production branch to `vercel`. Without `VITE_DEMO` the front end works
+with the server as on `main`.
+
+Locally: `VITE_DEMO=1 npm run dev --prefix web`.

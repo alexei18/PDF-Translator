@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, api, type Config, type FileInfo } from './api'
+import { ApiError, DEMO, api, type Config, type FileInfo } from './api'
 import Home from './Home'
 import Job from './Job'
+import { sample } from './demo'
 import Setup from './Setup'
 import { useI18n, type Ui } from './i18n'
 
@@ -85,13 +86,15 @@ export default function App({ config }: { config: Config }) {
         </div>
       </header>
 
+      {DEMO && <p className="demo-strip">{t('demoStrip')}</p>}
+
       {error && (
         <p className="alert" role="alert">{err(error)}
           <button aria-label={t('cancel')} onClick={() => setError('')}>×</button>
         </p>
       )}
 
-      {view.at === 'home' && <Home config={config} onFile={send} sending={sending} onOpen={(id) => go({ at: 'job', id })} />}
+      {view.at === 'home' && <Home config={config} onFile={send} onSample={(k) => void sample(k).then((file) => go({ at: 'setup', file }))} sending={sending} onOpen={(id) => go({ at: 'job', id })} />}
       {view.at === 'setup' && (
         <Setup key={view.file.id} file={view.file} config={config} onBack={() => go({ at: 'home' })} onStarted={(id) => go({ at: 'job', id })} />
       )}

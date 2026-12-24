@@ -1,0 +1,8 @@
+/app
+/assets
+/scripts
+/tests
+/data
+/requirements.txt
+/requirements-dev.txt
+/Dockerfile
