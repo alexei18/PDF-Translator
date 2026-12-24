@@ -177,6 +177,7 @@ class JobIn(BaseModel):
     instructions: str = Field("", max_length=2000)
     glossary: list[Term] = Field(default_factory=list, max_length=200)
     bilingual: bool = True
+    figures: bool = False
 
 
 def page_range(text: str, n: int) -> list[int]:

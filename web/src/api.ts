@@ -1,5 +1,5 @@
 export type FileInfo = {
-  id: string; name: string; pages: number; bytes: number; chars: number; scanned: boolean
+  id: string; name: string; pages: number; bytes: number; chars: number; scanned: boolean; images?: boolean
   sizes: [number, number][]; estimate: { standard: number; precise: number }
 }
 export type Config = { languages: string[]; max_mb: number; max_pages: number; keep_hours: number; configured: boolean }

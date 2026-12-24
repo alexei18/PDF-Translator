@@ -83,6 +83,7 @@ class Document:
         self.outline: list = []
         self.stats = Stats(pages=len(self.pages))
         self.matcher = Matcher(lambda: [f for f in self.fonts._by_id.values() if f])
+        self.figures: dict[int, object] = {}    # page -> text found in its pictures
         self.scans: dict[int, object] = {}      # page -> OCR layout
         self.placed: dict[int, tuple] = {}      # the same for the translation
         self.boxes: dict[int, tuple] = {}       # segment -> (x, y, w, h), fractions of the page as displayed
@@ -93,7 +94,7 @@ class Document:
         content = Interpreter(self.fonts, self.off).run(page)
         return page, content, PageLayout(content, i, page_links(page))
 
-    def extract(self, progress: Callable[[int, int], None] | None = None, ocr=None) -> list[Segment]:
+    def extract(self, progress: Callable[[int, int], None] | None = None, ocr=None, figures=None) -> list[Segment]:
         n = 0
         for k, i in enumerate(self.pages):
             try:
@@ -108,17 +109,27 @@ class Document:
                     self.scans[i] = scan
                     self.stats.scanned_pages.append(i + 1)
                     blocks = scan.blocks
+            numbered = list(enumerate(blocks))
+            if figures is not None and i not in self.scans:
+                try:
+                    fig = figures(self, i, content, lay)
+                except Exception:
+                    log.exception("pictures of page %d", i + 1)
+                    fig = None
+                if fig is not None:
+                    self.figures[i] = fig
+                    numbered += [(fig.offset + j, b) for j, b in enumerate(fig.blocks)]
             sizes = defaultdict(float)
             for b in blocks:
                 sizes[round(b.fs)] += len(b.source)
             body = max(sizes, key=sizes.get) if sizes else 10
-            for j, b in enumerate(blocks):
+            for j, b in numbered:
                 if not needs_translation(b):
                     continue
                 kind = "para"
                 if len(b.lines) == 1:
                     kind = "head" if b.fs > 1.12 * body or (b.base and b.base.bold) else "label"
-                self.segments.append(Segment(n, i, b.source, kind, self._budget(b), scan=i in self.scans))
+                self.segments.append(Segment(n, i, b.source, kind, self._budget(b), scan=i in self.scans or j >= 100_000))
                 self.by_block[(i, j)] = n
                 self.boxes[n] = _display_box(b, content.mediabox, content.rotate)
                 n += 1
@@ -220,6 +231,8 @@ class Document:
                 else:
                     a = self.layouts.pop(i, None) or self.analyse(i)
                     self._page(i, *a, tr, src, ts)
+                    if i in self.figures:
+                        self.figures[i].build(self, i, tr, src, ts)
             except Exception:
                 log.exception("page %d could not be rebuilt; the original is kept", i + 1)
                 self.stats.kept += 1

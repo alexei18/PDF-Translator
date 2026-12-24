@@ -39,7 +39,7 @@ async def _translate(doc, job, segs):
     from .engine.translate import Translator
     tr = Translator(job["lang"], job["tier"], instructions=job.get("instructions", ""), glossary=job.get("glossary") or [])
     try:
-        rep = await tr.run(segs, progress("translate"), image=lambda p: doc.scans[p].jpeg(),
+        rep = await tr.run(segs, progress("translate"), image=lambda p: (doc.scans.get(p) or doc.figures[p]).jpeg(),
                            on_done=lambda ids: emit(type="segments", ids=ids))
         emit(type="stage", stage="polish")
         await tighten(doc, tr)
@@ -50,7 +50,7 @@ async def _translate(doc, job, segs):
 
 
 def run(d: Path) -> None:
-    from .engine.ocr import make_ocr
+    from .engine.ocr import figures, make_ocr
     from .engine.pipeline import Document
     from . import render
     t0 = time.time()
@@ -62,7 +62,9 @@ def run(d: Path) -> None:
 
     emit(type="stage", stage="read")
     doc = Document(src, job["lang"], pages)
-    segs = doc.extract(progress("read"), make_ocr(job.get("source", "")))
+    hint = job.get("source", "")
+    segs = doc.extract(progress("read"), make_ocr(hint),
+                       (lambda *a: figures(*a, hint)) if job.get("figures") else None)
     if not any(s.kind != "outline" for s in segs):
         emit(type="error", code="no_text")
         return

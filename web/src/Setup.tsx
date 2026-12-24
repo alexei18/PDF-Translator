@@ -38,6 +38,7 @@ export default function Setup({ file, config, onBack, onStarted }: {
   const [notes, setNotes] = useState('')
   const [gloss, setGloss] = useState('')
   const [source, setSource] = useState('')
+  const [figures, setFigures] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -53,7 +54,7 @@ export default function Setup({ file, config, onBack, onStarted }: {
     setBusy(true)
     setError('')
     try {
-      const { id } = await api.create({ file: file.id, lang: target, tier, pages, instructions: notes, glossary: terms(gloss), source })
+      const { id } = await api.create({ file: file.id, lang: target, tier, pages, instructions: notes, glossary: terms(gloss), source, figures })
       try { localStorage.setItem(LAST, target) } catch { /* private mode */ }
       recent.add({ id, name: file.name, lang: target, pages: count, at: Date.now() })
       onStarted(id)
@@ -106,6 +107,10 @@ export default function Setup({ file, config, onBack, onStarted }: {
             ))}
           </div>
         </fieldset>
+
+        {file.images && (
+          <label className="opt"><input type="checkbox" checked={figures} onChange={(e) => setFigures(e.target.checked)} /><span>{t('figures')}<small>{t('figuresD')}</small></span></label>
+        )}
 
         <details>
           <summary>{t('more')}</summary>

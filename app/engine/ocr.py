@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 import pikepdf
 import pypdfium2 as pdfium
+from PIL import Image, ImageDraw, ImageFont
 from pikepdf import Name
 
 from . import geom
@@ -152,6 +153,9 @@ def is_scan(content: PageContent, layout: PageLayout) -> bool:
 
 class ScanPage:
     """Layout of one recognised page, in the interface the pipeline expects."""
+    _weight = None
+    snug = False        # erase exactly the words, for text inside figures
+    offset = 0          # where this page's blocks start in the pipeline's numbering
 
     def __init__(self, path: str, i: int, content: PageContent, hint: str = ""):
         self.page_no = i
@@ -290,10 +294,11 @@ class ScanPage:
             for q in grp:
                 q["fs"] = f
 
-        fam, serif, mono, hz = self._family(rows)
         # stroke weight relative to size
         ink = (gray < paper - 60).astype(np.uint8) if paper > 120 else (gray > paper + 60).astype(np.uint8)
+        self._local_ink(gray, ink, paper, lines.values())
         self.ink = ink
+        fam, serif, mono, hz, weight = self._family(rows, ink)
         edge = cv2.morphologyEx(ink, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8), borderValue=0)
         for r in rows:
             first = r["ws"][0]
@@ -317,10 +322,10 @@ class ScanPage:
 
         para: dict = {}
         for r in rows:
-            r["bold"] = self._heavy(r, norm)
+            r["bold"] = self._bold(r, norm, weight, fam, ink)
             para.setdefault(r["ws"][0]["line"][:2], []).append(r)
-        for rs in para.values():
-            if not all(r["bold"] for r in rs):      # one line inside a normal paragraph is noise
+        for rs in para.values() if not self.snug else ():
+            if weight == 400 and not all(r["bold"] for r in rs):      # one line inside a normal paragraph is noise
                 for r in rs:
                     r["bold"] = r["heavy"] > 1.5
         glyphs, paints = [], {}
@@ -347,32 +352,62 @@ class ScanPage:
                                     order, scope, -1, 0, 0, 0.0, False, old.mediabox))
         return PageContent(glyphs, self._marks(ink), paints, scope, old.mediabox, old.rotate)
 
+    def _bold(self, r, norm, weight, fam, ink) -> bool:
+        heavy = self._heavy(r, norm)
+        if not self.snug:
+            return heavy or weight == 700
+        if self._weight is None:        # one figure is normally lettered in one weight
+            self._weight = self._black(self.words, fam, ink)
+        q = self._black(r["ws"], fam, ink)
+        return q > (0.25 if self._weight > 0.5 else 0.9)
+
+    @staticmethod
+    def _black(ws, fam, ink) -> float:
+        """Amount of ink between the regular (0) and the bold (1) cut of the design."""
+        a, b = (sum(_cover(w, get_face(fam, k)) for w in ws) for k in (400, 700))
+        c = sum(int((ink[w["y"]:w["y"] + w["h"], w["x"]:w["x"] + w["w"]] > 0).sum()) for w in ws)
+        return (c - a) / max(1.0, b - a)
+
     @staticmethod
     def _heavy(r, norm):
         v = [w["stroke"] for w in r["ws"] if w["stroke"] for _ in w["t"]]
         r["heavy"] = float(np.median(v)) / norm if v else 0.0
         return r["heavy"] > 1.24
 
-    def _family(self, rows):
-        """Compare measured word widths with a serif, a sans and a mono design."""
+    @staticmethod
+    def _local_ink(gray, ink, paper, lines):
+        """Text on a coloured or dark patch: separate it from that patch, not from the paper."""
+        H, W = gray.shape
+        for ws in lines:
+            h = max(w["h"] for w in ws)
+            x0, x1 = max(0, min(w["x"] for w in ws) - h // 4), min(W, max(w["x"] + w["w"] for w in ws) + h // 4)
+            y0, y1 = max(0, min(w["y"] for w in ws) - h // 5), min(H, max(w["y"] + w["h"] for w in ws) + h // 5)
+            roi = gray[y0:y1, x0:x1].astype(np.int16)
+            if roi.size < 50:
+                continue
+            bg = float(np.median(np.concatenate([roi[0], roi[-1], roi[:, 0], roi[:, -1]])))
+            if abs(bg - paper) > 25:
+                d = np.abs(roi - bg)
+                ink[y0:y1, x0:x1] = d > max(30, 0.45 * np.percentile(d, 98))
+
+    def _family(self, rows, ink):
+        """Set sample words in a few designs and keep the one that covers the printed letters best."""
+        ws = [(w, r["fs"]) for r in rows for w in r["ws"] if w["conf"] > 80 and w["t"].isalpha() and len(w["t"]) >= 4]
+        ws = sorted(ws, key=lambda q: -len(q[0]["t"]) * (q[0]["h"] ** 0.5))[:200:max(1, min(len(ws), 200) // 14)]
+        if len(ws) < 3:
+            return "Arimo", False, False, 1.0, 400
         best = None
-        for fam, serif, mono in (("Tinos", True, False), ("Arimo", False, False), ("Cousine", False, True)):
-            face = get_face(fam, 400)
-            a, b, n = [], [], []
-            for r in rows:
-                for w in r["ws"]:
-                    if len(w["t"]) >= 4 and w["conf"] > 80 and w["t"].isalpha():
-                        a.append(w["w"] / r["fs"])
-                        b.append(sum(face.width(c) or 0.5 for c in w["t"]))
-            if len(a) < 5:
-                return "Arimo", False, False, 1.0
-            a, b = np.array(a), np.array(b)
-            q = float(np.median(a / b))
-            err = float(np.mean(np.abs(a / b / q - 1)))
-            if best is None or err < best[0] - 0.002:
-                best = (err, fam, serif, mono, q)
-        _, fam, serif, mono, q = best
-        return fam, serif, mono, min(1.12, max(0.85, q))
+        for fam, serif, mono in (("Tinos", True, False), ("Arimo", False, False), ("Carlito", False, False),
+                                 ("Cousine", False, True), ("Caladea", True, False), ("Open Sans", False, False)):
+            for weight in (400, 700):
+                face = get_face(fam, weight)
+                sc = float(np.mean([_overlap(w, face, ink) for w, _ in ws]))
+                if best is None or sc > best[0]:
+                    best = (sc, fam, serif, mono, weight, face)
+        _, fam, serif, mono, weight, face = best
+        q = float(np.median([w["w"] / fs / sum(face.width(c) or 0.5 for c in w["t"]) for w, fs in ws]))
+        # printed ink spreads, so on scans boldness is only judged against the rest of the page
+        return fam, serif, mono, min(1.12, max(0.85, q)), weight if self.snug else 400
 
     def _paint(self, img, ink, ws, paints):
         px = []
@@ -434,7 +469,7 @@ class ScanPage:
         page = doc.pdf.pages[i]
         todo = []
         for j, b in enumerate(self.blocks):
-            sid = doc.by_block.get((i, j))
+            sid = doc.by_block.get((i, j + self.offset))
             t = tr.get(sid) if sid is not None else None
             if not t or _same(t, src[sid]):
                 continue
@@ -444,15 +479,17 @@ class ScanPage:
         if not todo:
             return
         todo = harmonise(ts, todo)
-        ghosts = {id(g) for g in self.old.glyphs if g.hidden and self.old.paints[g.paint].rmode == 3}
+        ghosts = {id(g) for g in self.old.glyphs if g.hidden and self.old.paints[g.paint].rmode == 3} if not self.snug else ()
         self.content.root = self.old.root
+        if self.snug:       # the page has been rewritten since: start from its current resources
+            self.content.root = Scope(self.old.root.owner, [], page.obj.get("/Resources", self.old.root.resources))
         wr = PageWriter(ts, page, self.content)
         self._erase(doc.pdf, wr, [b for b, _, _ in todo])
         index = {id(b): j for j, b in enumerate(self.blocks)}
         for b, w, f in todo:
             placed = wr.draw(b, f)
             if placed:
-                doc.placed[doc.by_block[(i, index[id(b)])]] = _display_box(b, self.old.mediabox, self.old.rotate, placed)
+                doc.placed[doc.by_block[(i, index[id(b)] + self.offset)]] = _display_box(b, self.old.mediabox, self.old.rotate, placed)
             doc.stats.translated += 1
             doc.stats.scales.append(round(f.scale, 3))
             doc.stats.min_scale = min(doc.stats.min_scale, f.scale)
@@ -478,7 +515,13 @@ class ScanPage:
                 x0, y0, x1, y1 = max(0, int(x0)), max(0, int(y0)), min(W, int(x1) + 1), min(H, int(y1) + 1)
                 if x1 - x0 < 2 or y1 - y0 < 2:
                     continue
-                y0, y1 = self._trim(ln, inv, co, si, ink, x0, y0, x1, y1)
+                if self.snug:
+                    ws = [w for w in self.words if x0 <= w["x"] + w["w"] / 2 <= x1 and y0 <= w["y"] + w["h"] / 2 <= y1]
+                    if ws:
+                        x0, x1 = max(0, min(w["x"] for w in ws) - 2), min(W, max(w["x"] + w["w"] for w in ws) + 3)
+                        y0, y1 = max(0, min(w["y"] for w in ws) - 2), min(H, max(w["y"] + w["h"] for w in ws) + 3)
+                else:
+                    y0, y1 = self._trim(ln, inv, co, si, ink, x0, y0, x1, y1)
                 roi = img[y0:y1, x0:x1]
                 mask = cv2.dilate(ink[y0:y1, x0:x1], np.ones((5, 5), np.uint8))
                 bg = roi[mask == 0]
@@ -525,6 +568,195 @@ class ScanPage:
                 bot = y + 1
                 break
         return max(0, top - 2), min(ink.shape[0], bot + 2)
+
+
+def _set(w: dict, face) -> np.ndarray | None:
+    """The word set in `face`, stretched to its printed box."""
+    f = _pil(str(face.path))
+    x0, y0, x1, y1 = f.getbbox(w["t"])
+    if x1 <= x0 or y1 <= y0:
+        return None
+    im = Image.new("L", (x1 - x0, y1 - y0))
+    ImageDraw.Draw(im).text((-x0, -y0), w["t"], 255, font=f)
+    return np.asarray(im.resize((w["w"], w["h"]), Image.BOX)) > 127
+
+
+def _cover(w: dict, face) -> int:
+    a = _set(w, face)
+    return 0 if a is None else int(a.sum())
+
+
+def _overlap(w: dict, face, ink: np.ndarray) -> float:
+    """Dice score between a printed word and the same word set in `face`."""
+    a = _set(w, face)
+    b = ink[w["y"]:w["y"] + w["h"], w["x"]:w["x"] + w["w"]] > 0
+    if a is None or a.shape != b.shape:
+        return 0.0
+    return 2 * float((a & b).sum()) / max(1, int(a.sum()) + int(b.sum()))
+
+
+@lru_cache(maxsize=16)
+def _pil(path: str):
+    return ImageFont.truetype(path, 80)
+
+
+def _flatten(c: np.ndarray) -> np.ndarray:
+    """Even out coloured patches and take away frames, so only the lettering is left."""
+    bg = cv2.GaussianBlur(cv2.morphologyEx(c, cv2.MORPH_CLOSE, np.ones((31, 31), np.uint8)), (0, 0), 8)
+    c = np.clip(c.astype(np.float32) / np.maximum(bg, 1) * 255, 0, 255).astype(np.uint8)
+    ink = (c < 200).astype(np.uint8)
+    lines = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((1, 90), np.uint8)) | \
+        cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((90, 1), np.uint8))
+    c[cv2.dilate(lines, np.ones((5, 5), np.uint8)) > 0] = 255
+    return c
+
+
+def _shrink(w: dict, c: np.ndarray) -> None:
+    """Pull a word box to the rows that hold its letters."""
+    rows = (c[w["y"]:w["y"] + w["h"], w["x"]:w["x"] + w["w"]] < 170).sum(axis=1)
+    if not rows.any():
+        return
+    a = b = int(rows.argmax())
+    gap = max(2, int(0.16 * w["h"]))
+    while a > 0 and rows[max(0, a - gap):a].any():
+        a -= 1
+    while b < len(rows) - 1 and rows[b + 1:b + 1 + gap].any():
+        b += 1
+    w["y"], w["h"] = w["y"] + a, b - a + 1
+
+
+class FigureText(ScanPage):
+    """Words inside the pictures of an ordinary page."""
+    snug = True
+    offset = 100_000
+
+    def __init__(self, path: str, i: int, content: PageContent, regions, hint: str = ""):
+        self.page_no, self.old, self.skew = i, content, 0.0
+        self.blocks, self.confidence = [], 0.0
+        doc = pdfium.PdfDocument(path)
+        try:
+            pg = doc[i]
+            w, h = pg.get_size()
+            self.s = min(DPI / 72, MAX_PX / max(w, h))
+            img = pg.render(scale=self.s, may_draw_forms=False).to_numpy()
+        finally:
+            doc.close()
+        img = img[:, :, :3] if img.ndim == 3 else cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        self.shape = gray.shape
+        self._basis(content)
+        inv = geom.invert(self.pm)
+        self.lang = HINT.get(hint) if HINT.get(hint) in languages() else "eng"
+        real = [g for g in content.glyphs if not g.hidden and g.text.strip()]
+        taken = np.zeros(gray.shape, bool)
+        for g in real:
+            x, y = geom.apply(inv, g.m[4], g.m[5])
+            k = abs(g.m[3]) * self.s or 8
+            taken[max(0, int(y - k)):int(y + 1), max(0, int(x)):int(x + k / 2) + 1] = True
+        self.words = []
+        for n, r in enumerate(regions):
+            x0, y0, x1, y1 = (int(v) for v in geom.rect_bbox(inv, *r))
+            x0, y0, x1, y1 = max(0, x0), max(0, y0), min(gray.shape[1], x1), min(gray.shape[0], y1)
+            if x1 - x0 < 40 or y1 - y0 < 25:
+                continue
+            crop = _flatten(gray[y0:y1, x0:x1])
+            got = [w for w in _tesseract(cv2.imencode(".png", crop)[1].tobytes(), self.lang, 11) if re.search(r"[\w&+]", w["t"])]
+            for w in got:
+                _shrink(w, crop)
+            by: dict = {}
+            for w in got:
+                w.update(x=w["x"] + x0, y=w["y"] + y0, line=(1000 + n, *w["line"]))
+                by.setdefault(w["line"], []).append(w)
+            keep, lost = [], 0
+            for ws in by.values():
+                if sum(c.isalpha() for w in ws for c in w["t"]) < 3:
+                    continue
+                ln = self._sure(ws)
+                if ln and self._flat(gray, ln) and \
+                        max(taken[w["y"]:w["y"] + w["h"], w["x"]:w["x"] + w["w"]].mean() for w in ln) < 0.1:
+                    keep.append(ln)
+                else:
+                    lost += 1
+            if lost <= 0.35 * (len(keep) + lost):      # a half-translated picture is worse than an untouched one
+                self.words += [w for ln in keep for w in ln]
+        if not self.words:
+            return
+        self.png = cv2.imencode(".png", img)[1].tobytes()
+        self.content = self._content(img, gray, content)
+        self.blocks = PageLayout(self.content, i, labels=True).blocks
+        self.confidence = sum(w["conf"] for w in self.words) / len(self.words)
+        for b in self.blocks:
+            self._room(b, gray, inv)
+
+    @staticmethod
+    def _sure(ws) -> list:
+        """The words of a label without the arrows and borders read as letters; empty when the label itself is unclear."""
+        good = [w for w in ws if w["conf"] > 78 and re.search(r"[^\W\d_]{2}|\d", w["t"])]
+        if not good:
+            return []
+        h = float(np.median([w["h"] for w in good]))
+        a, b = min(w["x"] for w in good), max(w["x"] + w["w"] for w in good)
+        out = []
+        for w in ws:
+            inside = a <= w["x"] and w["x"] + w["w"] <= b
+            fits = 0.4 * h < w["h"] < 1.75 * h
+            if inside and fits and w["conf"] > 70:
+                out.append(w)
+            elif inside or w["t"] == "&" or sum(c.isalpha() for c in w["t"]) >= 3:
+                return []
+        letters = sum(c.isalpha() for w in out for c in w["t"])
+        if len(out) == 1 and letters < 4 and out[0]["t"].islower():
+            return []       # the tail of a word cut by a line
+        return out if letters >= 3 and all(9 < w["h"] < 400 for w in out) else []
+
+    @staticmethod
+    def _flat(gray, ws) -> bool:
+        """Lettering on an even ground (a diagram), as opposed to a sign in a photograph."""
+        h = max(w["h"] for w in ws)
+        x0, x1 = max(0, min(w["x"] for w in ws) - h // 4), max(w["x"] + w["w"] for w in ws) + h // 4
+        y0, y1 = max(0, min(w["y"] for w in ws) - h // 6), max(w["y"] + w["h"] for w in ws) + h // 6
+        roi = gray[y0:y1, x0:x1].astype(np.int16)
+        near = np.abs(roi - np.median(roi))
+        ground = near[near < 60]
+        return ground.size > 0.5 * roi.size and float(np.percentile(ground, 75)) < 12
+
+    def _room(self, b, gray, inv):
+        """Free width around a label: up to the next edge or drawing."""
+        if b.angle:
+            return
+        a = geom.apply(inv, b.x0, max(l.y for l in b.lines) + 0.5 * b.fs)
+        c = geom.apply(inv, max(l.x1 for l in b.lines), min(l.y for l in b.lines))
+        x0, x1 = sorted((int(a[0]), int(c[0])))
+        y0, y1 = sorted((int(a[1]), int(c[1])))
+        band = gray[max(0, y0):y1 + 1].astype(np.int16)
+        if not band.size:
+            return
+        bg = np.median(band[:, max(0, x0 - 6):x0 - 1]) if x0 > 6 else 255
+        busy = (np.abs(band - bg) > 28).any(axis=0)
+        l, r = x0 - 3, x1 + 3
+        while l > 0 and not busy[l]:
+            l -= 1
+        while r < len(busy) - 1 and not busy[r]:
+            r += 1
+        pad = 0.25 * b.fs
+        u0, u1 = geom.apply(self.pm, l, y0)[0] + pad, geom.apply(self.pm, r, y0)[0] - pad
+        lft, rgt = b.x0 - u0, u1 - max(l.x1 for l in b.lines)
+        b.limit_l, b.limit_r = min(b.x0, u0), max(b.x1, u1)
+        if lft > 0 and rgt > 0 and abs(lft - rgt) < max(0.6 * b.fs, 0.15 * (lft + rgt)):
+            b.align = "center"
+
+
+def figures(doc, i, content, layout, hint=""):
+    """Recognise text in the pictures of page `i`; None when there is nothing."""
+    if not available():
+        return None
+    page = geom.area(content.mediabox) or 1
+    regions = [m.bbox for m in content.marks if m.kind == "image" and m.bbox[2] - m.bbox[0] > 50 and m.bbox[3] - m.bbox[1] > 30
+               and geom.area(m.bbox) < 0.95 * page]
+    if not regions:
+        return None
+    f = FigureText(str(doc.path), i, content, regions[:12], hint)
+    return f if f.blocks else None
 
 
 def make_ocr(hint: str = ""):

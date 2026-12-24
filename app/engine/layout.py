@@ -203,7 +203,8 @@ def _is_atom(g: Glyph) -> bool:
 
 
 class PageLayout:
-    def __init__(self, content: PageContent, page_no: int, links: list | None = None):
+    def __init__(self, content: PageContent, page_no: int, links: list | None = None, labels: bool = False):
+        self.labels = labels        # words of a diagram instead of running text
         self.links = links or []
         self.dups: list[tuple[Glyph, Glyph]] = []
         self.c = content
@@ -591,6 +592,9 @@ class PageLayout:
     def _mergeable(self, b: Block, s: Seg, d: float) -> bool:
         a = b.lines[-1]
         fs = a.fs
+        if self.labels:
+            return abs(s.fs - fs) < 0.2 * fs and d < 1.38 * fs and len(b.lines) < 4 and \
+                (abs(a.cx - s.cx) < 0.35 * fs or abs(a.x0 - s.x0) < 0.2 * fs) and not (a.siblings and a.width > 12 * fs)
         if abs(s.fs - fs) > 0.08 * fs:
             return False
         if d > 2.15 * fs:

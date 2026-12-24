@@ -27,6 +27,11 @@ def page_image(path, i: int, width: int) -> bytes:
     return buf.getvalue()
 
 
+def _big(o) -> bool:
+    x0, y0, x1, y1 = o.get_bounds()
+    return x1 - x0 > 50 and y1 - y0 > 30
+
+
 def inspect(path) -> dict:
     """Quick facts about an upload, without the full analysis."""
     with _lock:
@@ -38,15 +43,18 @@ def inspect(path) -> dict:
             for i in range(n):
                 w, h = doc.get_page_size(i)
                 sizes.append([round(w, 1), round(h, 1)])
+            images = False
             for i in range(0, n, step):
                 tp = doc[i].get_textpage()
                 c = tp.count_chars()
                 chars += c
                 empty += c < 40
+                if not images and c >= 40:
+                    images = any(_big(o) for o in doc[i].get_objects([pdfium.raw.FPDF_PAGEOBJ_IMAGE], max_depth=4))
             seen = len(range(0, n, step))
         finally:
             doc.close()
-    return {"pages": n, "sizes": sizes, "chars": int(chars * n / max(seen, 1)), "scanned": empty > 0.5 * seen}
+    return {"pages": n, "sizes": sizes, "chars": int(chars * n / max(seen, 1)), "scanned": empty > 0.5 * seen, "images": images}
 
 
 def side_by_side(original, translated, out, pages: list[int]) -> None:

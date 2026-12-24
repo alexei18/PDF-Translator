@@ -102,6 +102,8 @@ class Client:
         """Structured completion; walks down `models` when one is overloaded."""
         last: Exception | None = None
         quota = slow = 0
+        # a healthy answer is quick; a stuck request is better asked again
+        patience = 20 + len(str(user)[:20000]) / 250 if effort == "minimal" else 75
         for n in range(attempts):
             model = models[min(max(n // 2, slow) if len(models) > 1 else 0, len(models) - 1)] if quota == 0 else \
                 models[(n + 1) % len(models)]
@@ -116,7 +118,8 @@ class Client:
             try:
                 async with self.sem:
                     r = await self.http.post(f"{self.base}/chat/completions", json=body,
-                                             headers={"Authorization": f"Bearer {await self._auth()}"})
+                                             headers={"Authorization": f"Bearer {await self._auth()}"},
+                                             timeout=httpx.Timeout(patience, connect=15))
                 if r.status_code == 200:
                     d = r.json()
                     u = d.get("usage") or {}
