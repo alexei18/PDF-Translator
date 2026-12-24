@@ -107,7 +107,7 @@ class Typesetter:
         """texts: PdfFont -> all characters needed in that font."""
         for font, chars in texts.items():
             need = {c for c in chars if not c.isspace()}
-            self.orig_ok[id(font)] = bool(need) and need <= set(font.seen) and not self.rtl and \
+            self.orig_ok[id(font)] = not getattr(font, "synthetic", None) and bool(need) and need <= set(font.seen) and not self.rtl and \
                 not any(script_of(c) != "latn" for c in need)
 
     def face_for(self, st: Style):

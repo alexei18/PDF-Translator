@@ -104,6 +104,10 @@ Accuracy comes first: convey the complete meaning, nothing added, nothing droppe
     return p + '\nInput: JSON list of {"i": id, "t": text, "max"?: limit}. Return every id exactly once.'
 
 
+SCAN_NOTE = ("The segments were recognised by OCR from the attached page and may contain misread characters, digits or bullets. "
+             "The image is the truth: translate what is printed there, keeping one translation per segment.")
+
+
 class Memory:
     """Persistent translation memory: identical text is never paid for twice."""
 
@@ -226,7 +230,8 @@ class Translator:
         self.report = Report()
         self.src_lang = ""
 
-    async def run(self, segments, progress: Callable[[int, int], None] | None = None) -> Report:
+    async def run(self, segments, progress: Callable[[int, int], None] | None = None, image=None) -> Report:
+        """`image(page)` returns a base64 JPEG of a scanned page, so recognition errors can be put right."""
         uniq: dict[str, list] = {}
         for s in segments:
             uniq.setdefault(s.text, []).append(s)
@@ -256,8 +261,9 @@ class Translator:
             progress(done, total)
 
         batches, cur, size = [], [], 0
+        page = {t: g[0].page if g[0].scan and image else -1 for t, g in uniq.items()}
         for t in todo:
-            if cur and (size + len(t) > 5200 or len(cur) >= 70):
+            if cur and (size + len(t) > 5200 or len(cur) >= 70 or page[t] != page[cur[0]]):
                 batches.append(cur)
                 cur, size = [], 0
             cur.append(t)
@@ -270,7 +276,8 @@ class Translator:
         async def work(batch):
             nonlocal done
             try:
-                got = await self._batch(batch, limit, texts[max(0, index[batch[0]] - 3):index[batch[0]]])
+                pic = await asyncio.to_thread(image, page[batch[0]]) if page[batch[0]] >= 0 else None
+                got = await self._batch(batch, limit, texts[max(0, index[batch[0]] - 3):index[batch[0]]], pic)
             except LLMError as e:
                 errors.append(e)
                 return
@@ -340,12 +347,15 @@ class Translator:
         self.report.glossary = b.get("glossary", [])[:60]
         return b
 
-    async def _ask(self, items: list[dict], system: str, note: str = "", models=None) -> dict[int, str]:
+    async def _ask(self, items: list[dict], system: str, note: str = "", models=None, pic=None) -> dict[int, str]:
         user = (note + "\n" if note else "") + json.dumps(items, ensure_ascii=False)
+        if pic:
+            user = [{"type": "text", "text": SCAN_NOTE + "\n" + user},
+                    {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + pic}}]
         d = await self.client.json(models or self.p.models, system, user, ITEMS, self.p.effort)
         return {int(x["i"]): x["t"] for x in d.get("items", []) if isinstance(x.get("t"), str)}
 
-    async def _batch(self, texts: list[str], limit: dict, before: list[str]) -> dict[str, str]:
+    async def _batch(self, texts: list[str], limit: dict, before: list[str], pic=None) -> dict[str, str]:
         items = []
         for i, t in enumerate(texts):
             it: dict = {"i": i, "t": t}
@@ -357,11 +367,12 @@ class Translator:
             note = "Preceding text, for context only (do not translate): " + \
                 json.dumps([strip_tags(b)[-300:] for b in before], ensure_ascii=False)
         try:
-            got = await self._ask(items, self.sys, note)
+            got = await self._ask(items, self.sys, note, pic=pic)
         except LLMError as e:
             if len(texts) > 1 and ("truncated" in str(e) or "JSON" in str(e)):
                 h = len(texts) // 2
-                a, b = await asyncio.gather(self._batch(texts[:h], limit, before), self._batch(texts[h:], limit, texts[max(0, h - 3):h]))
+                a, b = await asyncio.gather(self._batch(texts[:h], limit, before, pic),
+                                            self._batch(texts[h:], limit, texts[max(0, h - 3):h], pic))
                 return a | b
             raise
         out = {t: got.get(i, "") for i, t in enumerate(texts)}
@@ -376,7 +387,7 @@ class Translator:
                      for i, b in bad.items()]
             try:
                 fix = await self._ask(again, self.sys, "A previous attempt had the stated problems. Translate these again correctly. "
-                                                       "If the previous version is in fact right, return it.")
+                                                       "If the previous version is in fact right, return it.", pic=pic)
                 for i, t in fix.items():
                     if i in bad and len(problems(texts[i], t, self.lang, self.src_lang)) < len(bad[i]):
                         out[texts[i]] = t

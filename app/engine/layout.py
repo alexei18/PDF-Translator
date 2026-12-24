@@ -221,6 +221,10 @@ class PageLayout:
         for ang, gl in groups.items():
             if sum(1 for g in gl if g.text.strip()) < 2:
                 continue
+            fine = sorted((math.degrees(math.atan2(g.m[1], g.m[0])) - ang + 180) % 360 - 180 for g in gl)
+            fine = fine[len(fine) // 2]
+            if abs(fine) > 0.04:        # slightly skewed scan
+                ang = ang + fine
             self._direction(ang, gl)
         self.blocks.sort(key=lambda b: b.order)
 
@@ -253,7 +257,7 @@ class PageLayout:
         marks = []
         for mk in self.c.marks:
             b = mk.bbox
-            if ang % 90 == 0:
+            if abs((ang + 45) % 90 - 45) < 3:
                 p, q = loc(b[0], b[1]), loc(b[2], b[3])
                 b = (min(p[0], q[0]), min(p[1], q[1]), max(p[0], q[0]), max(p[1], q[1]))
                 marks.append(Mark(mk.kind, b, mk.order, mk.filled, mk.opaque, mk.scope, mk.instr))

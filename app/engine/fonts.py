@@ -320,6 +320,9 @@ class Matcher:
     def match(self, font: PdfFont) -> tuple[Face, float, float]:
         """-> (face, horizontal scale, size scale) to imitate `font`."""
         k = id(font)
+        if k not in self._memo and getattr(font, "synthetic", None):
+            fam, hz = font.synthetic
+            self._memo[k] = (get_face(fam, font.weight, font.italic) or get_face("Arimo", font.weight, font.italic), hz, 1.0)
         if k not in self._memo:
             fam = self.family(font)
             face = get_face(fam, font.weight, font.italic) or get_face("Arimo", 700 if font.bold else 400, font.italic)

@@ -31,6 +31,7 @@ class Segment:
     kind: str = "para"      # para | head | label | outline
     max_chars: int = 0      # soft limit, 0 = none
     out: str | None = None
+    scan: bool = False      # recognised from an image
 
 
 @dataclass
@@ -115,7 +116,7 @@ class Document:
                 kind = "para"
                 if len(b.lines) == 1:
                     kind = "head" if b.fs > 1.12 * body or (b.base and b.base.bold) else "label"
-                self.segments.append(Segment(n, i, b.source, kind, self._budget(b)))
+                self.segments.append(Segment(n, i, b.source, kind, self._budget(b), scan=i in self.scans))
                 self.by_block[(i, j)] = n
                 n += 1
             if progress:
@@ -163,7 +164,10 @@ class Document:
         need: dict = defaultdict(set)
         fobj: dict = {}
         for i in self.pages:
-            if i in self.scans or not any(k[0] == i for k in self.by_block):
+            if not any(k[0] == i for k in self.by_block):
+                continue
+            if i in self.scans:
+                self.layouts[i] = (None, None, self.scans[i])
                 continue
             a = self.layouts.get(i) or self.analyse(i)
             if small:
@@ -185,7 +189,7 @@ class Document:
         out = []
         for i in self.pages:
             a = self.layouts.get(i)
-            if a is None or i in self.scans:
+            if a is None:
                 continue
             for j, b in enumerate(a[2].blocks):
                 sid = self.by_block.get((i, j))
@@ -209,7 +213,7 @@ class Document:
         for k, i in enumerate(self.pages):
             try:
                 if i in self.scans:
-                    self.scans[i].build(self, ts, i, tr)
+                    self.scans[i].build(self, i, tr, src, ts)
                 else:
                     a = self.layouts.pop(i, None) or self.analyse(i)
                     self._page(i, *a, tr, src, ts)
