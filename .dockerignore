@@ -1,0 +1,11 @@
+.git
+.claude
+.env
+google-credentials.json
+data
+uploads
+tests
+**/node_modules
+**/__pycache__
+web/dist
+*.pdf

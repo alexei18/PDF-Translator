@@ -15,7 +15,7 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent.parent
-DATA = Path(os.environ.get("DATA_DIR", ROOT / "data"))
+DATA = Path(os.environ.get("DATA_DIR") or ROOT / "data")
 FILES, JOBS = DATA / "files", DATA / "jobs"
 KEEP_HOURS = float(os.environ.get("KEEP_HOURS", "24"))
 WORKERS = int(os.environ.get("WORKERS", "2"))

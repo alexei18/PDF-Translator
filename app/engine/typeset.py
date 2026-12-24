@@ -123,8 +123,15 @@ class Typesetter:
     def _pieces(self, text: str, st: Style) -> list[Piece]:
         face, tz, size = self.face_for(st)
         runs: list = []
-        for ch in text:
+        arab = self.rtl and (_strong(text) != 2)     # neutral signs follow the paragraph, or their word
+        way = tail = 0
+        if self.rtl and _strong(text) == 2:
+            tail = len(text) - len(text.rstrip(".,;:!?…"))
+        for n, ch in enumerate(text):
             f, t, z = face, tz, size
+            k = _strong(ch)
+            turn = self.rtl and (k and way and k != way or tail and n == len(text) - tail)
+            way = k or way
             if unicodedata.combining(ch) and runs:
                 runs[-1][1] += ch
                 continue
@@ -137,13 +144,13 @@ class Typesetter:
                     self._fallback[k] = fb or False
                 if fb:
                     f, t, z = fb, st.hs, 1.0
-            if runs and runs[-1][0] is f:
+            if runs and runs[-1][0] is f and not turn:
                 runs[-1][1] += ch
             else:
                 runs.append([f, ch, t, z])
         out = []
         for f, s, t, z in runs:
-            rtl = any(unicodedata.bidirectional(c) in ("R", "AL") for c in s)
+            rtl = _strong(s) == 1 or (arab and _strong(s) == 0)
             gl = f.shape(s, self.lang, rtl)
             fs = st.fs * z
             out.append(Piece(gl, f, st, sum(g[1] for g in gl) * fs * t, t, fs, s, None, rtl))
@@ -357,6 +364,7 @@ class PageWriter:
         self._names: dict = {}
         self._paint = None
         self.rects_after: list = []
+        self.columns: list = []     # all blocks of the page
 
     def _resource(self, kind: str, prefix: str, obj, key) -> Name:
         k = (kind, key)
@@ -449,6 +457,7 @@ class PageWriter:
                 x = b.x1 - lw
             elif align == "rtl":
                 right = b.x1 if len(b.lines) > 1 or lw <= b.x1 - b.x0 else min(b.limit_r, b.x0 + lw)
+                right = max(right, min(b.limit_r, self.column_right(b)))
                 x = right - lw - ind
             else:
                 x = b.x0 + ind
@@ -468,6 +477,7 @@ class PageWriter:
             seq = line
             if rtl or any(p.rtl for w in line for p in w.pieces):
                 seq = _bidi(line, rtl)
+            after = {id(p): q for p, q in zip(line, line[1:])} if rtl else {}
             prev = None
             for j, w in enumerate(seq):
                 if j:
@@ -478,7 +488,7 @@ class PageWriter:
                         if sp is not None:
                             placed.append({"p": sp, "x": x, "y": y, "w": gap, "space": True, "text": " ", "line": i})
                         x += gap
-                for p in (w.pieces[::-1] if (rtl and all(q.rtl or q.atom for q in w.pieces)) else w.pieces):
+                for p in (_pieces_in_order(w, after.get(id(w))) if rtl else w.pieces):
                     placed.append({"p": p, "x": x, "y": y, "w": p.w * k, "space": False, "text": p.text, "line": i})
                     x += p.w * k
                 prev = w
@@ -486,6 +496,19 @@ class PageWriter:
         self._emit(placed, f, co, si)
         self._underline(placed, f.scale, co, si)
         return placed
+
+    def column_right(self, b: Block) -> float:
+        """Right edge of the column a block starts in, where right-to-left text begins."""
+        same = [o for o in self.columns if o.angle == b.angle and abs(o.x0 - b.x0) < 3 and o.align == "left" and o.fs < 1.6 * b.fs]
+        lo, hi, edge = b.lines[-1].y, b.top, b.x1
+        grown = True
+        while grown:        # neighbours above and below, until a real gap
+            grown = False
+            for o in same:
+                a, c = o.lines[-1].y, o.top
+                if (a < lo or c > hi) and a - hi < 3.2 * b.fs and lo - c < 3.2 * b.fs:
+                    lo, hi, edge, grown = min(lo, a), max(hi, c), max(edge, o.x1), True
+        return edge
 
     def _underline(self, placed, s, co, si):
         run = None
@@ -656,6 +679,33 @@ def _balance(scope: Scope) -> int:
         elif o == "Q":
             d = max(0, d - 1)
     return d
+
+
+def _strong(s: str) -> int:
+    """Direction of the first directional character: 1 right-to-left, 2 left-to-right, 0 none."""
+    for c in s:
+        b = unicodedata.bidirectional(c)
+        if b in ("R", "AL"):
+            return 1
+        if b in ("L", "EN", "AN"):
+            return 2
+    return 0
+
+
+def _pieces_in_order(w: Word, after: Word | None) -> list[Piece]:
+    """Pieces of one word from left to right on a right-to-left line."""
+    ps = w.pieces
+    if len(ps) < 2:
+        return ps
+    if _strong(w.text) != 2 or any(p.rtl for p in ps):
+        return ps[::-1]
+    # Latin word or number: closing punctuation belongs to the sentence around it
+    if after is None or _strong(after.text) != 2:
+        k = len(ps)
+        while k > 1 and not ps[k - 1].atom and not ps[k - 1].text.strip(".,;:!?…"):
+            k -= 1
+        return ps[k:][::-1] + ps[:k]
+    return ps
 
 
 def _bidi(line: list[Word], rtl: bool) -> list[Word]:

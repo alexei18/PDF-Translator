@@ -279,6 +279,7 @@ class Document:
             if (id(g.scope), g.instr) in spaces and g.text and not g.text.strip():
                 doomed.add(id(g))
         wr = PageWriter(ts, page, content)
+        wr.columns = lay.blocks
         placed_all = []
         b_index = {id(b): j for j, b in enumerate(lay.blocks)}
         for b, w, f in todo:

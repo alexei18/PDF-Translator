@@ -84,6 +84,9 @@ export default function Result({ id, meta, live, onHome, onApplied }: {
 
   const time = (s: number) => (s < 60 ? t('sec', { n: num(s, s < 10 ? 1 : 0) }) : t('min', { m: Math.floor(s / 60), s: Math.round(s % 60) }))
 
+  let from = ''
+  try { from = rep?.source_language ? lang(rep.source_language.split('-')[0]) : '' } catch { /* not a language code */ }
+
   return (
     <main className="result">
       <div className="tools">
@@ -132,7 +135,7 @@ export default function Result({ id, meta, live, onHome, onApplied }: {
           ) : rep && (
             <section className="report">
               <dl>
-                <div><dt>{t('from')}</dt><dd>{(() => { try { return rep.source_language ? lang(rep.source_language.split('-')[0]) : '' } catch { return '' } })() || '–'} → {lang(meta.lang)}</dd></div>
+                <div><dt>{t(from ? 'from' : 'into')}</dt><dd>{from && `${from} → `}{lang(meta.lang)}</dd></div>
                 <div><dt>{t('cost')}</dt><dd>{rep.cost > 0 ? money(rep.cost) : t('fromCache')}</dd></div>
                 <div><dt>{t('time')}</dt><dd>{time(rep.seconds)}</dd></div>
                 {rep.untouched !== null && <div className="wide"><dt>{t('same')}</dt><dd>{num(rep.untouched, 2)}% <small>{t('sameD')}</small></dd></div>}

@@ -30,7 +30,7 @@ logging.getLogger("fontTools").setLevel(logging.ERROR)
 
 ROOT = Path(__file__).resolve().parents[2]
 BUNDLED = ROOT / "assets" / "fonts"
-CACHE = Path(os.environ.get("FONT_CACHE_DIR", ROOT / "data" / "fonts"))
+CACHE = Path(os.environ.get("FONT_CACHE_DIR") or Path(os.environ.get("DATA_DIR") or ROOT / "data") / "fonts")
 ONLINE = os.environ.get("FONT_DOWNLOAD", "1") != "0"
 
 NAME_MAP = [

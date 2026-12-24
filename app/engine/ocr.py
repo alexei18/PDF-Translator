@@ -484,6 +484,7 @@ class ScanPage:
         if self.snug:       # the page has been rewritten since: start from its current resources
             self.content.root = Scope(self.old.root.owner, [], page.obj.get("/Resources", self.old.root.resources))
         wr = PageWriter(ts, page, self.content)
+        wr.columns = self.blocks
         self._erase(doc.pdf, wr, [b for b, _, _ in todo])
         index = {id(b): j for j, b in enumerate(self.blocks)}
         for b, w, f in todo:

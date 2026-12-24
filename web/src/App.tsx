@@ -104,7 +104,7 @@ export default function App({ config }: { config: Config }) {
             e.preventDefault()
             void send(locked.file, String(new FormData(e.currentTarget).get('pw') ?? ''))
           }}>
-            <p id="pw">{locked.wrong ? t('e_password_wrong') : t('password')}</p>
+            <p id="pw" role={locked.wrong ? 'alert' : undefined}>{locked.wrong ? t('e_password_wrong') : t('password')}</p>
             <input name="pw" type="password" autoFocus required placeholder={t('passwordPh')} aria-label={t('passwordPh')} autoComplete="off" />
             <div className="row">
               <button type="button" className="ghost" onClick={() => setLocked(null)}>{t('cancel')}</button>

@@ -16,7 +16,7 @@ EXTRA = [f for fams in fonts.SCRIPT_FAMILIES.values() for f in fams] + ["Lato", 
                                                                          "Source Sans 3", "PT Sans", "PT Serif"]
 
 if __name__ == "__main__":
-    dest = fonts.BUNDLED if "--all" not in sys.argv else fonts.BUNDLED
+    dest = fonts.BUNDLED
     for fam in CORE + (EXTRA if "--all" in sys.argv else []):
         for w in (400, 700):
             for it in (False, True):

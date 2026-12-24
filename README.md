@@ -1,80 +1,108 @@
 # PDF Translator
 
-A Node.js application that translates PDF documents while preserving their original layout and formatting using Google Gemini AI.
+Translates a PDF and leaves the page as it was. Tables, columns, formulas, stamps, pictures, links and form fields stay where they are; only the words change.
 
-## How It Works
+## How it works
 
-The translation pipeline has three stages:
+The PDF is not converted to HTML and rebuilt. It is edited in place:
 
-1. **Extract** — `pdfjs-dist` parses each PDF page, extracting text elements with their exact positions and dimensions. `@napi-rs/canvas` renders a screenshot of each page.
-2. **Translate** — The page screenshot + JSON of text positions are sent to Gemini, which returns a full reconstructed HTML page with translated text placed at the original coordinates.
-3. **Rebuild** — Puppeteer renders the HTML back to a PDF page. `pdf-lib` merges all pages into the final translated document.
+1. **Read.** The page's drawing instructions are interpreted glyph by glyph, then grouped into paragraphs, cells, bullets and labels. Formulas become fixed pieces that travel with the sentence.
+2. **Translate.** Only text goes to the model, with light tags for bold, links and formulas. It first gets a short brief about the document (domain, register, terminology), so terms stay consistent across pages.
+3. **Check.** Numbers, formulas and formatting are compared with the original. A segment that fails is translated again; what still looks doubtful is shown to the reader.
+4. **Set.** The original letters are removed from the file and the translation is typeset in their place, in the same font when it has the needed letters, otherwise in the closest match. Text that does not fit is first shortened by the model, then condensed or reduced.
 
-## Project Structure
+Scanned pages go through Tesseract. The recognised words are cleaned off the image and set again at the same angle. Labels inside diagrams are handled the same way; photographs are left alone.
 
-```
-PDF-Translator/
-├── server.js               # Express server, SSE-based progress, job queue
-├── src/
-│   ├── pdfExtractor.js     # PDF parsing — pdfjs-dist v3 + @napi-rs/canvas
-│   ├── geminiService.js    # Gemini API integration
-│   ├── htmlToPdf.js        # Puppeteer HTML→PDF + pdf-lib page merging
-│   ├── canvas-shim.js      # DOMMatrix + Path2D polyfills for pdfjs-dist v3
-│   └── app.js              # Frontend JS logic
-├── public/
-│   ├── index.html          # Web UI
-│   └── style.css           # Styles
-├── uploads/                # Temporary file storage (input/output PDFs)
-├── .env.example            # Environment variable template
-└── package.json
-```
+## Run it
 
-## Tech Stack
+You need Python 3.13, Node 22 and, for scans, Tesseract with the languages you use.
 
-| Package | Purpose |
-|---|---|
-| `express` | HTTP server & API routes |
-| `pdfjs-dist` v3.11 | PDF parsing and rendering |
-| `@napi-rs/canvas` | Canvas implementation for pdfjs in Node.js |
-| `@google/generative-ai` | Gemini API client |
-| `puppeteer` | Headless Chrome for HTML→PDF conversion |
-| `pdf-lib` | Merging individual page PDFs into one document |
-| `multer` | File upload handling |
-| `dotenv` | Environment variable management |
-
-## Setup
-
-1. Clone the repository
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
-3. Copy `.env.example` to `.env` and add your Gemini API key:
-   ```
-   GEMINI_API_KEY=your_api_key_here
-   ```
-4. Start the server:
-   ```bash
-   npm start
-   ```
-5. Open `http://localhost:3000` in your browser
-
-For development with auto-reload:
 ```bash
-npm run dev
+pip install -r requirements.txt
 ```
 
-## Technical Notes
+```bash
+npm --prefix web ci && npm --prefix web run build
+```
 
-- **Coordinate system:** PDF positions are in points (72 DPI). These are converted to CSS pixels (96 DPI) using the factor `PT_TO_PX = 96/72` consistently across all source files.
-- **pdfjs polyfills:** pdfjs-dist v3 requires `DOMMatrix` and `Path2D` globals — provided by `canvas-shim.js` before pdfjs loads.
-- **Page dimensions:** Puppeteer viewport uses CSS pixels; PDF output dimensions use the original pt values to ensure correct page size.
-- **Progress streaming:** Translation progress is streamed to the client via Server-Sent Events (SSE).
+```bash
+cp .env.example .env
+```
 
----
+Put a `GEMINI_API_KEY` in `.env`, or the Vertex AI settings, then:
+
+```bash
+python -m app
+```
+
+Open http://localhost:8000.
+
+### Docker
+
+```bash
+docker build -t pdf-translator .
+```
+
+```bash
+docker run --env-file .env -p 8000:8000 -v pdf-data:/data pdf-translator
+```
+
+Railway finds the `Dockerfile` by itself and sets `PORT`. Mount a volume at `/data` to keep the translation memory between deploys.
+
+## Settings
+
+| Variable | Default | |
+|---|---|---|
+| `GEMINI_API_KEY` | | Gemini API key |
+| `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` | , `global` | Vertex AI instead of a key |
+| `LLM_BASE_URL`, `LLM_API_KEY` | | any other OpenAI-compatible service |
+| `GEMINI_MODEL` | `gemini-3.1-flash-lite` | model for Standard |
+| `GEMINI_MODEL_PRECISE` | `gemini-3.8-flash` | model for Precise, which also reviews its own translation |
+| `GEMINI_MODEL_FALLBACK` | `gemini-3.5-flash-lite` | used when the first one is overloaded |
+| `LLM_CONCURRENCY` | `6` | parallel requests per job |
+| `WORKERS` | `2` | jobs at the same time |
+| `KEEP_HOURS` | `24` | files and results are deleted after this |
+| `MAX_FILE_MB`, `MAX_PAGES` | `100`, `500` | upload limits |
+| `JOBS_PER_HOUR` | `0` | limit per address, 0 for none |
+| `DATA_DIR` | `./data` | uploads, results, translation memory, downloaded fonts |
+| `HOST`, `PORT` | `127.0.0.1`, `8000` | |
+
+There are no user accounts. Anyone who can open the site can spend your API quota, so set `JOBS_PER_HOUR` or put the site behind a login before making it public.
+
+## Code
+
+```
+app/main.py            HTTP API, serves the front end
+app/jobs.py            queue, progress events, clean-up; every job is a child process
+app/worker.py          one job: read, translate, set, report
+app/engine/interp.py   content stream interpreter and glyph removal
+app/engine/layout.py   glyphs to paragraphs, cells, labels, formulas
+app/engine/typeset.py  line breaking, fitting, drawing
+app/engine/fonts.py    font matching, shaping, subsetting
+app/engine/ocr.py      scanned pages and text inside figures
+app/engine/translate.py  prompts, checks, repair, translation memory
+web/                   React front end (EN, RO, RU)
+```
+
+Development: `python -m app` in one terminal, `npm --prefix web run dev` in another.
+
+```bash
+pip install -r requirements-dev.txt && python -m pytest
+```
+
+The tests draw their own PDFs and use a local stand-in for the model, so they need no key and cost nothing.
+
+## Known limits
+
+- Reading order in right-to-left languages is correct inside each block, but tables and columns are not mirrored.
+- Handwriting is not recognised.
+- Translated pages of tagged (accessible) PDFs lose the link between the tags and the new text.
+- Signed PDFs lose their signature validity, as with any edit.
 
 ## License & Copyright
 
 © 2026 Onea Alexei. All rights reserved.
 
 This repository is public for viewing purposes only. You are **NOT** allowed to use, copy, modify, distribute, or claim ownership of this code.
+
+The bundled fonts in `assets/fonts` belong to their authors and are distributed under the SIL Open Font License or the Apache License.

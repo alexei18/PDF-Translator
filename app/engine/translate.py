@@ -113,7 +113,7 @@ class Memory:
     """Persistent translation memory: identical text is never paid for twice."""
 
     def __init__(self, path: str | None = None):
-        p = Path(path or os.environ.get("TM_PATH", Path(__file__).resolve().parents[2] / "data" / "memory.sqlite"))
+        p = Path(path or os.environ.get("TM_PATH") or Path(os.environ.get("DATA_DIR") or Path(__file__).resolve().parents[2] / "data") / "memory.sqlite")
         p.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(p, check_same_thread=False, timeout=30)
         self.db.execute("PRAGMA journal_mode=WAL")
@@ -172,11 +172,43 @@ def strip_tags(t: str) -> str:
     return _TAG.sub("", t)
 
 
+_NUMBER = re.compile(r"\d+(?:[.,'’]\d+|[\u00a0\u202f ]\d{3}(?!\d))*")
+
+
+def _plain(t: str) -> str:
+    return _TAG.sub("", re.sub(r"<m\d+>.*?</m\d+>", " ", t))
+
+
 def _digits(t: str) -> Counter:
-    t = re.sub(r"<m\d+>.*?</m\d+>", " ", t)
-    t = _TAG.sub("", t)
-    # compare digit groups regardless of 1,234.5 / 1.234,5 / 1 234,5
-    return Counter(re.sub(r"[^\d]", "", m) for m in re.findall(r"\d[\d.,\u00a0\u202f ]*\d|\d", t))
+    """Numbers by value: 1,234.5 = 1.234,5 = 1 234,5, but 3.5 is not 35."""
+    out = Counter()
+    for m in _NUMBER.findall(_plain(t)):
+        *head, last = re.split(r"\D+", m)
+        out["".join(head) + ("" if len(last) == 3 or not head else ".") + last] += 1
+    return out
+
+
+def _regrouped(src: str, out: str) -> bool:
+    """The same figures, only grouped or separated in another way (10000 / 10 000, 25/01 / 25.01)."""
+    a, b = (re.findall(r"\d+", _plain(t)) for t in (src, out))
+    for x in list(a):
+        if x in b:
+            a.remove(x)
+            b.remove(x)
+    if len(a) > len(b):
+        a, b = b, a
+    return "".join(a) == "".join(b) and all(len(x) == 3 for x in b if not any(y.startswith(x) for y in a))
+
+
+_CJK_NUM = re.compile(r"[一二三四五六七八九十]+")
+
+
+def _cjk_number(s: str) -> int:
+    d = {c: i for i, c in enumerate("一二三四五六七八九", 1)}
+    if "十" in s:
+        a, _, b = s.partition("十")
+        return d.get(a, 1) * 10 + d.get(b, 0)
+    return int("".join(str(d[c]) for c in s))
 
 
 def problems(src: str, out: str | None, lang: str, src_lang: str) -> list[str]:
@@ -186,8 +218,14 @@ def problems(src: str, out: str | None, lang: str, src_lang: str) -> list[str]:
     if Counter(_TAG.findall(src)) != Counter(_TAG.findall(out)):
         bad.append("tags")
     a, b = _digits(src), _digits(out)
-    if a != b and sorted("".join(a.elements())) != sorted("".join(b.elements())):
-        bad.append("numbers")
+    if a != b and not _regrouped(src, out):
+        miss, extra = a - b, b - a
+        if _CJK_NUM.search(out):
+            miss -= Counter(str(_cjk_number(m)) for m in _CJK_NUM.findall(out))
+        myriad = re.search(r"\d[万億萬亿만억조兆]", out)            # 1.2 million is written 120万
+        spelled = all(x.isdigit() and 0 < int(x) <= 10 for x in extra)           # "twice" may become "de 2 ori"
+        if (miss or not spelled) and not myriad:
+            bad.append("numbers")
     if src_lang.split("-")[0] != lang.split("-")[0]:
         s, o = strip_tags(src).strip().lower(), strip_tags(out).strip().lower()
         words = re.findall(r"[^\W\d_]{3,}", s)
