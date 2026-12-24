@@ -85,6 +85,7 @@ def system_prompt(lang: str, brief: dict | None) -> str:
 Accuracy comes first: convey the complete meaning, nothing added, nothing dropped, nothing softened.
 - Write what a native specialist of the field would write: idiomatic, correct grammar, established terminology. Never translate word for word.
 - Segments are consecutive pieces of one document (headings, paragraphs, table cells, labels). Use neighbouring segments as context. A segment may begin or end mid-sentence because the page broke there: translate it as the matching fragment, do not complete it.
+- Watch what flips the meaning: not, no, except, unless, only, and prefixes such as non-, un-, ex-, sub-. "Nonresident" is never "resident".
 - Tags: <s1>…</s1> marks styled text; wrap the corresponding words of the translation in the same tag. <m1>…</m1> is a formula or symbol: copy it unchanged, content included, at the grammatically right place. Every tag of the source appears exactly once in the translation; invent none.
 - Keep numbers, dates' values, units, currency amounts, references, codes, URLs, e-mails and variable names exact. Adapt only the notation (decimal separator, month names) to {name}.
 - Source code, commands and file names stay unchanged; translate only comments and prose.
@@ -101,7 +102,8 @@ Accuracy comes first: convey the complete meaning, nothing added, nothing droppe
         p += f"\nDocument: {brief.get('document', '')} Register: {brief.get('register', '')}\n"
         gl = [g for g in brief.get("glossary", []) if g.get("s") and g.get("t")][:60]
         if gl:
-            p += "Use this terminology consistently (inflect as needed):\n" + "\n".join(f"{g['s']} = {g['t']}" for g in gl) + "\n"
+            p += "Use this terminology consistently (inflect as needed). An entry covers only that exact term, not its opposite or a "\
+                 "longer term containing it (\"resident\" is not \"nonresident\"):\n" + "\n".join(f"{g['s']} = {g['t']}" for g in gl) + "\n"
     return p + '\nInput: JSON list of {"i": id, "t": text, "max"?: limit}. Return every id exactly once.'
 
 
@@ -236,6 +238,12 @@ def problems(src: str, out: str | None, lang: str, src_lang: str) -> list[str]:
 
 def repair_tags(src: str, out: str) -> str:
     """Last resort: drop unknown tags, restore missing formulas, unwrap broken styles."""
+    # a bold lead-in ("Example. ...") is easy to put back
+    m = re.match(r"\s*<(s\d+)>([^<]*[.?!:])</\1>\s+(?=[^\W\d_])", src)
+    if m and f"<{m[1]}>" not in out:
+        lead = re.match(r"[^<]{2,}?" + re.escape(m[2][-1]) + r"(?=\s+[^\W\d_a-zà-ÿа-я])", out)
+        if lead and 0.4 < len(lead[0]) / len(m[2]) < 2.5:
+            out = f"<{m[1]}>{lead[0]}</{m[1]}>" + out[lead.end():]
     want = set(_TAG.findall(src))
     out = _TAG.sub(lambda m: m.group(0) if m.group(0) in want else "", out)
     for n in dict.fromkeys(re.findall(r"<(s\d+)>", src)):
@@ -285,7 +293,7 @@ class Translator:
         self.sys = system_prompt(self.lang, brief)
         if self.extra:
             self.sys += f"\n\nThe client also asks: {self.extra}"
-        scope = Memory.key(self.lang, self.p.name, self.p.models[0], self.extra, json.dumps(self.user_glossary),
+        scope = Memory.key("v2", self.lang, self.p.name, self.p.models[0], self.extra, json.dumps(self.user_glossary),
                            (brief or {}).get("document", ""))
         result: dict[str, str] = {}
         todo = []
@@ -366,14 +374,15 @@ class Translator:
                 break
         words = Counter(w for s in body for w in re.findall(r"\b[A-Z][\w-]+(?: [A-Z][\w-]+)+\b", strip_tags(s.text)))
         freq = [w for w, n in words.most_common(40) if n > 2]
-        key = Memory.key("brief4", self.lang, self.p.models[0], json.dumps(sample), json.dumps(self.user_glossary))
+        key = Memory.key("brief5", self.lang, self.p.models[0], json.dumps(sample), json.dumps(self.user_glossary))
         hit = self.tm.get(key)
         if hit:
             b = json.loads(hit)
         else:
             sys = (f"You prepare a translation of a document into {LANGUAGES.get(self.lang, self.lang)}. From the excerpts, "
                    "identify the source language, the document, the register to use, and up to 40 recurring domain terms with "
-                   "the single best established translation each. Skip trivial words and names that stay unchanged.")
+                   "the single best established translation each. When a term has an opposite or a near twin in the text "
+                   "(resident / nonresident, buyer / seller), list both, with clearly different translations. Skip trivial words and names that stay unchanged.")
             try:
                 b = await self.client.json(self.p.models, sys, json.dumps({"excerpts": sample, "frequent": freq},
                                                                           ensure_ascii=False), BRIEF, "low")
@@ -391,12 +400,12 @@ class Translator:
         self.report.glossary = b.get("glossary", [])[:60]
         return b
 
-    async def _ask(self, items: list[dict], system: str, note: str = "", models=None, pic=None) -> dict[int, str]:
+    async def _ask(self, items: list[dict], system: str, note: str = "", models=None, pic=None, effort=None) -> dict[int, str]:
         user = (note + "\n" if note else "") + json.dumps(items, ensure_ascii=False)
         if pic:
             user = [{"type": "text", "text": SCAN_NOTE + "\n" + user},
                     {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + pic}}]
-        d = await self.client.json(models or self.p.models, system, user, ITEMS, self.p.effort)
+        d = await self.client.json(models or self.p.models, system, user, ITEMS, effort or self.p.effort)
         return {int(x["i"]): x["t"] for x in d.get("items", []) if isinstance(x.get("t"), str)}
 
     async def _batch(self, texts: list[str], limit: dict, before: list[str], pic=None) -> dict[str, str]:
@@ -431,7 +440,8 @@ class Translator:
                      for i, b in bad.items()]
             try:
                 fix = await self._ask(again, self.sys, "A previous attempt had the stated problems. Translate these again correctly. "
-                                                       "If the previous version is in fact right, return it.", pic=pic)
+                                                       "If the previous version is in fact right, return it.",
+                                      models=self.p.models[1:] + self.p.models[:1], pic=pic, effort="low")
                 for i, t in fix.items():
                     if i in bad and len(problems(texts[i], t, self.lang, self.src_lang)) < len(bad[i]):
                         out[texts[i]] = t

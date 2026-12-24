@@ -149,3 +149,9 @@ def test_page_range():
     assert page_range("1-3, 5", 9) == [0, 1, 2, 4]
     assert page_range("", 2) == [0, 1]
     assert page_range("8-", 9) == [7, 8]
+
+
+def test_repair_tags_restores_a_bold_lead_in():
+    src = "<s1>Status in the U.S. for chapter 3.</s1> Payments made to <s2>foreign</s2> persons may be taxed."
+    out = repair_tags(src, "Statutul în S.U.A. pentru capitolul 3. Plățile către persoane <s2>străine</s2> pot fi impozitate.")
+    assert out.startswith("<s1>Statutul în S.U.A. pentru capitolul 3.</s1> Plățile") and problems(src, out, "ro", "en") == []

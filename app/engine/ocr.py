@@ -752,7 +752,8 @@ def figures(doc, i, content, layout, hint=""):
     if not available():
         return None
     page = geom.area(content.mediabox) or 1
-    regions = [m.bbox for m in content.marks if m.kind == "image" and m.bbox[2] - m.bbox[0] > 50 and m.bbox[3] - m.bbox[1] > 30
+    # small pictures are logos and buttons: they stay as they are
+    regions = [m.bbox for m in content.marks if m.kind == "image" and m.bbox[2] - m.bbox[0] > 110 and m.bbox[3] - m.bbox[1] > 75
                and geom.area(m.bbox) < 0.95 * page]
     if not regions:
         return None

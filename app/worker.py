@@ -42,7 +42,10 @@ async def _translate(doc, job, segs):
         rep = await tr.run(segs, progress("translate"), image=lambda p: (doc.scans.get(p) or doc.figures[p]).jpeg(),
                            on_done=lambda ids: emit(type="segments", ids=ids))
         emit(type="stage", stage="polish")
-        await tighten(doc, tr)
+        try:        # a nicety: never keep the reader waiting for it
+            await asyncio.wait_for(tighten(doc, tr), 45)
+        except asyncio.TimeoutError:
+            logging.warning("shortening long lines took too long, skipped")
         tr._usage()
         return rep
     finally:

@@ -29,7 +29,7 @@ def page_image(path, i: int, width: int) -> bytes:
 
 def _big(o) -> bool:
     x0, y0, x1, y1 = o.get_bounds()
-    return x1 - x0 > 50 and y1 - y0 > 30
+    return x1 - x0 > 110 and y1 - y0 > 75
 
 
 def inspect(path) -> dict:

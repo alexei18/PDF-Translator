@@ -63,6 +63,7 @@ class Client:
         self.base = os.environ.get("LLM_BASE_URL")
         self.sem = asyncio.Semaphore(concurrency or int(os.environ.get("LLM_CONCURRENCY", "6")))
         self.usage = Usage()
+        self.limited: dict[str, float] = {}     # model -> when its rate limit is over
         self._token = None
         self._exp = 0.0
         self.vertex = False
@@ -98,15 +99,20 @@ class Client:
         return self._token
 
     async def json(self, models: list[str], system: str, user, schema: dict, effort: str | None = "low",
-                   max_tokens: int = 32000, attempts: int = 5):
+                   max_tokens: int = 32000, attempts: int = 7):
         """Structured completion; walks down `models` when one is overloaded."""
         last: Exception | None = None
-        quota = slow = 0
+        at = fails = 0          # current model, failures of it in a row
         # a healthy answer is quick; a stuck request is better asked again
-        patience = 20 + len(str(user)[:20000]) / 250 if effort == "minimal" else 75
+        patience = 20 + len(str(user)[:20000]) / 250 if effort == "minimal" else 40 + min(60, len(str(user)[:20000]) / 200)
         for n in range(attempts):
-            model = models[min(max(n // 2, slow) if len(models) > 1 else 0, len(models) - 1)] if quota == 0 else \
-                models[(n + 1) % len(models)]
+            for _ in models:        # skip models that have just reported their limit
+                if self.limited.get(models[at % len(models)], 0) <= time.monotonic():
+                    break
+                at += 1
+            else:
+                await asyncio.sleep(max(0.0, min(65.0, min(self.limited[m] for m in models) - time.monotonic())) + random.random())
+            model = models[at % len(models)]
             body = {
                 "model": ("google/" + model) if self.vertex and "/" not in model else model,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -139,16 +145,20 @@ class Client:
                     raise PermissionError(f"{r.status_code}: {_message(text)}")
                 last = QuotaError(_message(text)) if r.status_code == 429 else LLMError(f"{r.status_code}: {_message(text)}")
                 wait = min(40, 1.5 * 2 ** n) + random.random()
+                fails += 1
                 if r.status_code == 429:
-                    quota += 1
                     m = re.search(r"retry in ([\d.]+)s", r.text)
-                    if m:
-                        wait = min(65.0, float(m.group(1)) + 1)
+                    self.limited[model] = time.monotonic() + (min(65.0, float(m.group(1)) + 1) if m else wait)
+                    wait = 0.1
+                elif fails > 1:
+                    at, fails = at + 1, 0
                 log.warning("%s -> %s, retry in %.1fs", model, r.status_code, wait)
             except (httpx.HTTPError, json.JSONDecodeError, KeyError, IndexError) as e:
                 last = LLMError(f"{type(e).__name__}: {e}")
-                slow += isinstance(e, httpx.TimeoutException)
-                wait = 1.5 * 2 ** n
+                fails += 1
+                if fails > 1 or isinstance(e, httpx.TimeoutException):
+                    at, fails = at + 1, 0
+                wait = 0.5 if fails == 0 else 1.5 * 2 ** min(n, 4)
                 log.warning("%s -> %s", model, last)
             except PermissionError as e:
                 raise LLMError(str(e)) from e
